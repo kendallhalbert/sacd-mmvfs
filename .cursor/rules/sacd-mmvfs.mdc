@@ -1,0 +1,31 @@
+---
+description: Architecture invariants, build rules, and MediaMonkey compatibility contracts for sacd-mmvfs
+alwaysApply: true
+---
+
+# sacd-mmvfs Engineering Rules
+
+## Authoritative Binary Specifications
+- Always consult `docs/scarlet_book_spec.md` for SACD ISO offsets, sector geometry, Area TOCs, and DST frame reassembly.
+- Always consult `docs/dsf_id3_spec.md` for Sony DSF v1.01 header offsets, ID3v2.3 synthesis, MediaMonkey frames, and tag-write commit validation.
+- Never map C/C++ bitfields onto packed wire structs on MSVC; decode all big-endian flags and words with explicit shifts and masks.
+
+## Toolchain & Dependencies
+- Target: 64-bit Windows (`x64`), C++20, MSVC, CMake + Ninja, vcpkg manifest mode (`vcpkg.json`).
+- Dependencies: WinFsp Native C API (`winfsp/winfsp.h`), FFmpeg (`libavcodec`, `libavutil` for `AV_CODEC_ID_DST`), SQLite3, nlohmann_json, Catch2 v3, WiX Toolset v5 (for installer).
+- Never use `Win32` / `x86` targets; keep service, tests, and installer CA DLL cleanly `x64`.
+
+## Non-Negotiable Architecture Invariants
+1. **Backing ISOs are strictly read-only.** Never open any `.iso` file with write flags.
+2. **Volume Identity (MediaMonkey MM5.DB):** `FSP_FSCTL_VOLUME_PARAMS.VolumeSerialNumber` MUST be a fixed, non-zero `UINT32` loaded from `config.json` / Registry—never `0` or generated at service start. `VolumeCreationTime` must also be fixed and persisted.
+3. **Deterministic File Metadata:** Virtual `.dsf` `FileSize` = `92 + AudioBytes + Id3Bytes`. `LastWriteTime` = `max(iso_mtime, sidecar_mtime)`. Never report service start time.
+4. **DSF Spec Compliance:** Emit Sony DSF v1.01 with `bits_per_sample = 1` (LSB-first), `block_size_per_channel = 4096`, `sample_rate = 2822400`, and little-endian headers per `docs/dsf_id3_spec.md`. Apply a `constexpr` 256-byte bit-reversal lookup table when converting MSB-first SACD frames (4,704 bytes/ch) to LSB-first DSF blocks.
+5. **Per-Handle Concurrency:** Never share a stateful FFmpeg `AVCodecContext` or ring cache across WinFsp `FileContext` handles. MediaMonkey concurrently opens the same `.dsf` for playback, ReplayGain analysis, and tag reading.
+6. **Sidecar Presence Semantics:** Missing `.id3` sidecar serves synthesized Scarlet Book ID3v2.3; existing 0-byte `.id3` sidecar serves empty ID3 (`metadata_offset = 0`).
+7. **Mutation Policy:** Reject `Create`, `CanDelete`, and `Rename` on virtual `.dsf` files and virtual album folders with `STATUS_ACCESS_DENIED`. Allow in-place ID3v2 tail writes on `.dsf` files and pass-through read/write/delete for whitelisted cover artwork (`.jpg`, `.jpeg`, `.png`, `.webp`) stored in the sidecar directory.
+8. **Secrets:** Never write service account passwords to `config.json`, logs, or MSI log files.
+
+## Agent Workflow & Verification Rules
+- Do not leave `TODO` placeholders, mocked decoders, or skipped tests.
+- After code changes, always run `cmake --build --preset x64-release` and `ctest --preset x64-release --output-on-failure`.
+- Fix all compiler warnings at `/W4` (excluding third-party headers via `/external:W0`).

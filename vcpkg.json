@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "sacd-mmvfs",
+  "version": "0.1.0",
+  "description": "Read-only SACD ISO virtual filesystem that serves Sony DSF files to MediaMonkey.",
+  "builtin-baseline": "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323",
+  "dependencies": [
+    "sqlite3",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec"
+      ]
+    },
+    "nlohmann-json",
+    "catch2"
+  ]
+}

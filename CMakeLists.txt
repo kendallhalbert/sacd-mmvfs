@@ -1,0 +1,101 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(sacd-mmvfs
+  VERSION 0.1.0
+  DESCRIPTION "Read-only SACD ISO virtual filesystem that serves Sony DSF files to MediaMonkey."
+  LANGUAGES CXX
+)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "sacd-mmvfs targets 64-bit Windows.")
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "sacd-mmvfs requires an x64 build. Configure with the x64-debug or x64-release preset.")
+endif()
+
+# CMake's MSVC ABI probe does not record INCLUDE/LIB when they come from the
+# toolchain environment. Put the toolset and Windows SDK on every target so
+# `cmake --build` works outside a developer prompt.
+if(SACD_MSVC_INCLUDE_DIRS)
+  include_directories(SYSTEM ${SACD_MSVC_INCLUDE_DIRS})
+endif()
+if(SACD_MSVC_LINK_DIRS)
+  link_directories(${SACD_MSVC_LINK_DIRS})
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+  add_compile_options(
+    /W4
+    /WX
+    /permissive-
+    /Zc:__cplusplus
+    /utf-8
+    /external:W0
+    /external:anglebrackets
+  )
+  add_compile_definitions(
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+  )
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(unofficial-sqlite3 CONFIG REQUIRED)
+find_package(FFMPEG REQUIRED)
+find_package(WinFsp REQUIRED)
+find_package(Catch2 CONFIG REQUIRED)
+
+set(SACD_FFMPEG_TARGETS "")
+if(TARGET FFMPEG::avcodec)
+  list(APPEND SACD_FFMPEG_TARGETS FFMPEG::avcodec)
+endif()
+if(TARGET FFMPEG::avutil)
+  list(APPEND SACD_FFMPEG_TARGETS FFMPEG::avutil)
+endif()
+
+add_library(sacd_core STATIC
+  src/core/config.cpp
+  src/core/contracts.cpp
+)
+target_include_directories(sacd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(sacd_core
+  PUBLIC
+    unofficial::sqlite3::sqlite3
+  PRIVATE
+    nlohmann_json::nlohmann_json
+)
+if(SACD_FFMPEG_TARGETS)
+  target_link_libraries(sacd_core PUBLIC ${SACD_FFMPEG_TARGETS})
+else()
+  target_include_directories(sacd_core SYSTEM PUBLIC ${FFMPEG_INCLUDE_DIRS})
+  target_link_libraries(sacd_core PUBLIC ${FFMPEG_LIBRARIES})
+endif()
+
+add_executable(sacd-mmvfs
+  src/service/main.cpp
+)
+target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(sacd_tests
+    tests/test_config.cpp
+  )
+  target_link_libraries(sacd_tests
+    PRIVATE
+      sacd_core
+      Catch2::Catch2WithMain
+      nlohmann_json::nlohmann_json
+  )
+  include(Catch)
+  catch_discover_tests(sacd_tests DISCOVERY_MODE PRE_TEST)
+endif()

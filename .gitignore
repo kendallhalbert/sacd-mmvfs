@@ -1,0 +1,18 @@
+# CMake / Ninja build trees
+build/
+out/
+
+# In-source vcpkg manifest installs
+vcpkg_installed/
+
+# Local media and qualification inputs
+testdata/
+*.iso
+*.dsf
+
+# IDE and user-local CMake presets
+.vs/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+*.user
