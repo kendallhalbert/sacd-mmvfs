@@ -1,14 +1,23 @@
 #pragma once
 
+#include "core/config.hpp"
 #include "core/sacd_model.hpp"
 
 #include <cstdint>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sacdmmvfs {
 
 inline constexpr int kCatalogSchemaVersion = 1;
+
+class CatalogError : public std::runtime_error {
+public:
+    explicit CatalogError(const std::string& message);
+};
 
 struct CatalogTrack {
     std::int64_t id = 0;
@@ -54,13 +63,33 @@ struct IsoSyncDiff {
     std::vector<std::wstring> removed;
 };
 
-// SQLite catalog of virtual albums. The concrete store arrives in Sprint 2.
+// Strip characters Windows rejects, trailing dots and spaces, and reserved device names.
+// An empty result becomes `fallback` (itself sanitized, or "Untitled").
+std::wstring SanitizeNtfsComponent(std::wstring_view name, std::wstring_view fallback);
+
+// First 16 hex characters of SHA-256 over the UTF-8 path. Sidecar directories stay with the path.
+std::string IsoSha256Prefix(std::wstring_view absolute_path);
+
+std::uint64_t DsfAudioBytes(std::uint32_t frame_count, std::uint8_t channel_count);
+
+std::wstring VirtualTrackPath(const CatalogIso& iso, const CatalogArea& area, const CatalogTrack& track);
+
 class CatalogStore {
 public:
-    virtual ~CatalogStore() = default;
+    explicit CatalogStore(std::wstring database_path);
+    ~CatalogStore();
 
-    virtual VirtualTree LoadVirtualTree() = 0;
-    virtual IsoSyncDiff SyncIsoRoots(const std::vector<std::wstring>& iso_roots) = 0;
+    CatalogStore(const CatalogStore&) = delete;
+    CatalogStore& operator=(const CatalogStore&) = delete;
+
+    VirtualTree LoadVirtualTree();
+    IsoSyncDiff SyncIsoRoots(const std::vector<std::wstring>& iso_roots, const ServiceConfig& config);
+    void ReplaceIso(CatalogIso iso);
+    void UpdateTrackSidecar(std::int64_t track_id, bool has_sidecar, std::uint64_t sidecar_size, std::uint64_t sidecar_mtime_ft);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace sacdmmvfs

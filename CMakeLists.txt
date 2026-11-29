@@ -69,6 +69,9 @@ add_library(sacd_core STATIC
   src/core/scarlet_book_parser.cpp
   src/core/virtual_dsf_stream.cpp
   src/core/dst_decoder.cpp
+  src/catalog/catalog_store.cpp
+  src/catalog/id3_synthesizer.cpp
+  src/catalog/sidecar_store.cpp
 )
 target_include_directories(sacd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(sacd_core
@@ -76,6 +79,7 @@ target_link_libraries(sacd_core
     unofficial::sqlite3::sqlite3
   PRIVATE
     nlohmann_json::nlohmann_json
+    bcrypt
 )
 if(SACD_FFMPEG_TARGETS)
   target_link_libraries(sacd_core PUBLIC ${SACD_FFMPEG_TARGETS})
@@ -96,6 +100,9 @@ if(BUILD_TESTING)
     tests/test_dsf_mapper.cpp
     tests/test_scarlet_book.cpp
     tests/test_dst_decoder.cpp
+    tests/test_catalog.cpp
+    tests/test_id3_synthesizer.cpp
+    tests/test_sidecar.cpp
   )
   target_link_libraries(sacd_tests
     PRIVATE
