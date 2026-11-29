@@ -72,6 +72,7 @@ add_library(sacd_core STATIC
   src/catalog/catalog_store.cpp
   src/catalog/id3_synthesizer.cpp
   src/catalog/sidecar_store.cpp
+  src/vfs/tag_write_session.cpp
 )
 target_include_directories(sacd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(sacd_core
@@ -90,8 +91,12 @@ endif()
 
 add_executable(sacd-mmvfs
   src/service/main.cpp
+  src/service/service_log.cpp
+  src/vfs/winfsp_host.cpp
+  src/vfs/iso_watcher.cpp
 )
-target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp)
+target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp delayimp)
+target_link_options(sacd-mmvfs PRIVATE "/DELAYLOAD:winfsp-x64.dll")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -103,6 +108,7 @@ if(BUILD_TESTING)
     tests/test_catalog.cpp
     tests/test_id3_synthesizer.cpp
     tests/test_sidecar.cpp
+    tests/test_tag_write_sm.cpp
   )
   target_link_libraries(sacd_tests
     PRIVATE
@@ -118,3 +124,20 @@ add_executable(dsf_parity_check
   tests/tools/dsf_parity_check.cpp
 )
 target_link_libraries(dsf_parity_check PRIVATE sacd_core bcrypt)
+
+# vcpkg shared libraries are not on the default DLL search path. Keep them beside the executables.
+set(SACD_RUNTIME_DLLS
+  "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/sqlite3.dll"
+  "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/avcodec-63.dll"
+  "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/avutil-61.dll"
+)
+set(SACD_RUNTIME_TARGETS sacd-mmvfs dsf_parity_check)
+if(TARGET sacd_tests)
+  list(APPEND SACD_RUNTIME_TARGETS sacd_tests)
+endif()
+foreach(sacd_runtime_target ${SACD_RUNTIME_TARGETS})
+  add_custom_command(TARGET ${sacd_runtime_target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SACD_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${sacd_runtime_target}>"
+    COMMAND_EXPAND_LISTS
+  )
+endforeach()

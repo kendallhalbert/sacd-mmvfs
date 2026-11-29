@@ -58,6 +58,13 @@ private:
     std::uint64_t cached_group_ = ~std::uint64_t{0};
 };
 
+// 92-byte Sony DSF v1.01 header. `total_file_size` and `metadata_offset` follow `id3_bytes`.
+std::vector<std::uint8_t> BuildDsfHeader(
+    std::uint32_t channels,
+    std::uint32_t frames,
+    std::uint64_t audio_bytes,
+    std::uint64_t id3_bytes);
+
 // In-memory MSB-first audio. `interleaved_msb` must be frames * 4704 * channels bytes.
 std::unique_ptr<VirtualDsfStream> MakeVirtualDsf(
     std::uint32_t channels,

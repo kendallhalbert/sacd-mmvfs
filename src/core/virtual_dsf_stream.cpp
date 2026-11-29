@@ -48,7 +48,7 @@ void StoreLe64(std::uint8_t* destination, std::uint64_t value) {
     }
 }
 
-std::vector<std::uint8_t> BuildHeader(
+std::vector<std::uint8_t> BuildHeaderBody(
     std::uint32_t channels,
     std::uint32_t frames,
     std::uint64_t audio_bytes,
@@ -77,6 +77,14 @@ std::vector<std::uint8_t> BuildHeader(
 
 }  // namespace
 
+std::vector<std::uint8_t> BuildDsfHeader(
+    std::uint32_t channels,
+    std::uint32_t frames,
+    std::uint64_t audio_bytes,
+    std::uint64_t id3_bytes) {
+    return BuildHeaderBody(channels, frames, audio_bytes, id3_bytes);
+}
+
 VirtualDsfStream::VirtualDsfStream(std::unique_ptr<InterleavedAudio> audio, std::vector<std::uint8_t> id3, std::uint8_t pad_byte)
     : audio_(std::move(audio)), id3_(std::move(id3)), pad_byte_(pad_byte) {
     if (!audio_) {
@@ -90,7 +98,7 @@ VirtualDsfStream::VirtualDsfStream(std::unique_ptr<InterleavedAudio> audio, std:
     const std::uint64_t channel_bytes = static_cast<std::uint64_t>(frames_) * kSacdFrameBytesPerChannel;
     blocks_per_channel_ = (channel_bytes + kDsfBlockBytes - 1) / kDsfBlockBytes;
     audio_bytes_ = blocks_per_channel_ * kDsfBlockBytes * channels_;
-    header_ = BuildHeader(channels_, frames_, audio_bytes_, id3_.size());
+    header_ = BuildDsfHeader(channels_, frames_, audio_bytes_, id3_.size());
 }
 
 bool VirtualDsfStream::UsesDirectSectorSeek() const {

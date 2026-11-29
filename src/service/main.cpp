@@ -1,28 +1,103 @@
+#include "core/config.hpp"
+#include "vfs/tag_write_session.hpp"
+#include "vfs/winfsp_host.hpp"
+
 #include <windows.h>
 #include <winternl.h>
 
-// This Windows SDK defines NTSTATUS in winternl.h and omits PNTSTATUS.
-// WinFsp's user-mode header uses PNTSTATUS, so provide it before that include.
 #ifndef PNTSTATUS
 typedef NTSTATUS* PNTSTATUS;
 #endif
 
 #include <winfsp/winfsp.h>
 
-// Sprint 0 process entry. The SCM host and --console runner arrive in Sprint 3.
-int main() {
-    FSP_FSCTL_VOLUME_PARAMS params = {};
-    params.SectorSize = 4096;
-    params.SectorsPerAllocationUnit = 1;
-    params.VolumeCreationTime = 1;
-    params.VolumeSerialNumber = 1;
-    params.FileInfoTimeout = 1000;
+#include <cstdio>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-    if (params.SectorSize != 4096 || params.VolumeSerialNumber == 0 || params.VolumeCreationTime == 0) {
-        return 1;
+namespace {
+
+struct App {
+    std::unique_ptr<sacdmmvfs::WinFspHost> host;
+};
+
+std::wstring ConfigArgument(ULONG argc, PWSTR* argv) {
+    for (ULONG index = 0; index + 1 < argc; ++index) {
+        const wchar_t* arg = argv[index];
+        if (wcscmp(arg, L"--config") == 0 || wcscmp(arg, L"-config") == 0) {
+            return argv[index + 1];
+        }
     }
-    if (params.SectorsPerAllocationUnit != 1 || params.FileInfoTimeout != 1000) {
-        return 1;
+    return sacdmmvfs::DefaultDataDirectory() + L"\\config.json";
+}
+
+std::string ReadUtf8File(const std::wstring& path) {
+    const HANDLE handle = CreateFileW(
+        path.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("could not open the configuration file");
+    }
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(handle, &size) == FALSE || size.QuadPart < 0 || size.QuadPart > 1024 * 1024) {
+        CloseHandle(handle);
+        throw std::runtime_error("configuration file is missing or too large");
+    }
+    std::string text(static_cast<std::size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    const BOOL ok = text.empty() ? TRUE : ReadFile(handle, text.data(), static_cast<DWORD>(text.size()), &read, nullptr);
+    CloseHandle(handle);
+    if (ok == FALSE || read != text.size()) {
+        throw std::runtime_error("could not read the configuration file");
+    }
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
+        static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+    }
+    return text;
+}
+
+NTSTATUS OnStart(FSP_SERVICE* service, ULONG argc, PWSTR* argv) {
+    try {
+        const std::wstring path = ConfigArgument(argc, argv);
+        sacdmmvfs::ServiceConfig config = sacdmmvfs::DeserializeConfig(ReadUtf8File(path));
+        sacdmmvfs::ValidateConfig(config);
+        auto app = std::make_unique<App>();
+        app->host = std::make_unique<sacdmmvfs::WinFspHost>();
+        app->host->Mount(config);
+        service->UserContext = app.release();
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "sacd-mmvfs: %s\n", error.what());
+        return static_cast<NTSTATUS>(sacdmmvfs::kNtUnsuccessful);
+    }
+}
+
+NTSTATUS OnStop(FSP_SERVICE* service) {
+    const std::unique_ptr<App> app(static_cast<App*>(service->UserContext));
+    service->UserContext = nullptr;
+    if (app && app->host) {
+        app->host->Unmount();
     }
     return 0;
+}
+
+}  // namespace
+
+int main() {
+    // The WinFsp DLL lives in the WinFsp install directory, not on PATH.
+    // Delay-load it, then FspLoad resolves that directory from the registry.
+    if (FspLoad(nullptr) < 0) {
+        std::fprintf(stderr, "sacd-mmvfs: WinFsp is not installed\n");
+        return 1;
+    }
+    wchar_t service_name[] = L"sacd-mmvfs";
+    return static_cast<int>(FspServiceRun(service_name, OnStart, OnStop, nullptr));
 }
