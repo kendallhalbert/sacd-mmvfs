@@ -65,6 +65,10 @@ endif()
 add_library(sacd_core STATIC
   src/core/config.cpp
   src/core/contracts.cpp
+  src/core/iso_file.cpp
+  src/core/scarlet_book_parser.cpp
+  src/core/virtual_dsf_stream.cpp
+  src/core/dst_decoder.cpp
 )
 target_include_directories(sacd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(sacd_core
@@ -89,6 +93,9 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(sacd_tests
     tests/test_config.cpp
+    tests/test_dsf_mapper.cpp
+    tests/test_scarlet_book.cpp
+    tests/test_dst_decoder.cpp
   )
   target_link_libraries(sacd_tests
     PRIVATE
@@ -99,3 +106,8 @@ if(BUILD_TESTING)
   include(Catch)
   catch_discover_tests(sacd_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+add_executable(dsf_parity_check
+  tests/tools/dsf_parity_check.cpp
+)
+target_link_libraries(dsf_parity_check PRIVATE sacd_core bcrypt)
