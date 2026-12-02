@@ -221,12 +221,12 @@ At each non-zero pointer the entry is a 4-byte header followed by items. Byte 0 
 
 ## 7. Audio Sector & DST Frame Packet Framing
 
-Every audio sector (`2,048` bytes) begins with a 1-byte header, followed by `packet_info_count` 2-byte packet descriptors, followed (only when `dst_encoded == 1`) by `frame_info_count` 4-byte frame descriptors, followed immediately by the concatenated packet payloads.
+Every audio sector (`2,048` bytes) begins with a 1-byte header, followed by `packet_info_count` 2-byte packet descriptors, followed by the frame table, followed immediately by the concatenated packet payloads. The frame table is present whenever `frame_info_count != 0`. Each entry is 4 bytes when `dst_encoded == 1` and 3 bytes (minutes, seconds, frames) when `dst_encoded == 0`.
 
 ```text
 +---------------+---------------------------+---------------------------+-----------------------+
-| Header (1 B)  | PacketInfo[0..P-1] (2*P B)| FrameInfo[0..F-1] (4*F B) | Packet Payloads ...   |
-|               |                           | (ONLY if dst_encoded==1)  | (P sequential slices) |
+| Header (1 B)  | PacketInfo[0..P-1] (2*P B)| FrameInfo[0..F-1]         | Packet Payloads ...   |
+|               |                           | 4*F bytes if DST, else 3*F| (P sequential slices) |
 +---------------+---------------------------+---------------------------+-----------------------+
 ```
 
@@ -252,7 +252,11 @@ uint16_t packet_length = w & 0x07FF;              // bits 10..0 (bytes)
 | `3` | `DATA_TYPE_SUPPLEMENTARY` | Advance cursor by `packet_length` bytes; ignore. |
 | `7` | `DATA_TYPE_PADDING` | Advance cursor by `packet_length` bytes; ignore. |
 
-### 7.3 `audio_frame_info_t` (Only when `dst_encoded == 1`, 4 bytes each)
+### 7.3 `audio_frame_info_t`
+
+Uncompressed (`dst_encoded == 0`, 3 bytes): `minutes`, `seconds`, `frames` (0..74). There is no flags byte.
+
+DST (`dst_encoded == 1`, 4 bytes):
 | Offset | Size | Field / Decoding |
 | :--- | :--- | :--- |
 | `+0` | `1` | `uint8_t minutes` |
@@ -267,10 +271,11 @@ Frame timestamp index: `frame_index = (minutes * 60u + seconds) * 75u + frames`.
 ## 8. Reassembling Frames & Mapping to Sony DSF
 
 ### 8.1 Uncompressed DSD (`dst_encoded == 0`)
-* Walk sectors starting at `track_start_lsn[t]`, taking only `DATA_TYPE_AUDIO` packets.
+* Walk sectors starting at `track_start_lsn[t]`, taking only `DATA_TYPE_AUDIO` packets. Skip the 3-byte timecode table before the payloads.
+* A track begins at the `frame_start` packet whose timecode equals the track's `start_frame`. Audio packets before that packet belong to the previous frame and are not part of this track. When the start sector has no timecode table, the track begins at the first audio packet.
 * Raw audio bytes are **byte-interleaved across channels** (`Ch0[0], Ch1[0], ..., Ch(C-1)[0], Ch0[1], ...`), **MSB-first**.
 * Each SACD frame is exactly `4,704 × C` bytes (`9,408` bytes stereo, `28,224` bytes 6-channel).
-* **Fast direct-seek note:** For `FRAME_FORMAT_DSD_3_IN_14` (2CH, 3 frames / 14 sectors) and `FRAME_FORMAT_DSD_3_IN_16`, verify sector packet sizes at open time (standard `3-in-14` carries `2,016` audio bytes/sector with a leading padding packet) so arbitrary seeks jump directly to `track_start_lsn[t] + floor(byte_offset / audio_bytes_per_sector)` without linear scanning.
+* **Fast direct-seek note:** For `FRAME_FORMAT_DSD_3_IN_14` (2CH, 3 frames / 14 sectors) and `FRAME_FORMAT_DSD_3_IN_16`, verify sector packet sizes at open time (standard `3-in-14` carries `2,016` audio bytes/sector with a leading padding packet). Bytes before the track's first frame in that sector are a lead. A seek skips the lead, then jumps `floor(remaining / audio_bytes_per_sector)` sectors ahead.
 
 ### 8.2 DST-Compressed (`dst_encoded == 1`)
 1. **Frame assembly across sectors:** Maintain a per-handle DST packet accumulator buffer. While iterating `packet[0..packet_info_count-1]` in a sector:

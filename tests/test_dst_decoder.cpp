@@ -130,6 +130,75 @@ TEST_CASE("uncompressed 3-in-14 stereo seeks by sector and maps to DSF", "[dst]"
     CHECK(LoadLe32(header + 0x38) == 2822400);
 }
 
+TEST_CASE("uncompressed track starts at its frame timecode", "[dst]") {
+    constexpr std::uint32_t channels = 2;
+    constexpr std::uint32_t frames = 3;
+    constexpr std::uint32_t audio_per_sector = 2016;
+    constexpr std::uint32_t lead = 1344;
+    constexpr std::uint32_t head = audio_per_sector - lead;
+    constexpr std::uint32_t sectors = 15;
+    const std::uint32_t track_bytes = frames * 4704 * channels;
+    std::vector<std::uint8_t> interleaved(track_bytes);
+    for (std::size_t index = 0; index < interleaved.size(); ++index) {
+        interleaved[index] = static_cast<std::uint8_t>(index * 17u + 9u);
+    }
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(sectors) * 2048u);
+    std::size_t copied = 0;
+    for (std::uint32_t sector = 0; sector < sectors; ++sector) {
+        std::uint8_t* bytes = image.data() + sector * 2048u;
+        if (sector == 0) {
+            bytes[0] = 0x64;
+            PutBe16(bytes + 1, 0x3816);
+            PutBe16(bytes + 3, 0x1540);
+            PutBe16(bytes + 5, 0x92A0);
+            std::memset(bytes + 10, 0x5A, 22);
+            std::memset(bytes + 32, 0xEE, lead);
+            std::memcpy(bytes + 32 + lead, interleaved.data(), head);
+            copied = head;
+            continue;
+        }
+        bytes[0] = 0x44;
+        PutBe16(bytes + 1, 0x3818);
+        PutBe16(bytes + 3, 0x17E0);
+        bytes[7] = 1;
+        std::memset(bytes + 8, 0x5A, 24);
+        const std::uint32_t take = std::min<std::uint32_t>(audio_per_sector, track_bytes - static_cast<std::uint32_t>(copied));
+        std::memcpy(bytes + 32, interleaved.data() + copied, take);
+        if (take < audio_per_sector) {
+            std::memset(bytes + 32 + take, 0x11, audio_per_sector - take);
+        }
+        copied += take;
+    }
+    REQUIRE(copied == track_bytes);
+
+    sacdmmvfs::Disc disc;
+    disc.sector_size = 2048;
+    sacdmmvfs::Area area;
+    area.type = sacdmmvfs::AreaType::Stereo;
+    area.frame_format = sacdmmvfs::FrameFormat::Dsd3In14;
+    area.channel_count = channels;
+    area.track_start_lsn = 0;
+    area.track_end_lsn = sectors - 1;
+    sacdmmvfs::Track track;
+    track.number = 2;
+    track.start_lsn = 0;
+    track.length_lsn = sectors;
+    track.frame_count = frames;
+    track.start_frame = 0;
+    area.tracks.push_back(track);
+
+    auto iso = std::make_shared<sacdmmvfs::MemoryIso>(image);
+    auto stream = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    CHECK(stream->UsesDirectSectorSeek());
+    const auto expected = ReferenceAudio(channels, frames, interleaved, 0x00);
+    CHECK(ReadAudio(*stream) == expected);
+
+    area.frame_format = sacdmmvfs::FrameFormat::Dsd3In16;
+    auto sequential = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    CHECK_FALSE(sequential->UsesDirectSectorSeek());
+    CHECK(ReadAudio(*sequential) == expected);
+}
+
 TEST_CASE("multi-sector DST frames reassemble through a per-instance decoder", "[dst]") {
     constexpr std::uint32_t channels = 2;
     constexpr std::uint32_t frame_bytes = 4704 * channels;

@@ -104,6 +104,8 @@ public:
         if (expected != 0 && AudioPayloadSize(first) == expected && !first.dst) {
             direct_ = true;
             audio_per_sector_ = expected;
+            origin_lsn_ = track_.start_lsn;
+            AlignToStartFrame(first);
         }
         next_lsn_ = track_.start_lsn;
     }
@@ -243,15 +245,17 @@ private:
             parsed.packets[index].data_type = info.data_type;
             parsed.packets[index].length = info.packet_length;
         }
-        if (header.dst_encoded) {
-            if (cursor + static_cast<std::size_t>(header.frame_info_count) * 4 > kSacdLsnSize) {
+        if (header.frame_info_count != 0) {
+            const std::size_t frame_bytes = header.dst_encoded ? 4u : 3u;
+            if (cursor + static_cast<std::size_t>(header.frame_info_count) * frame_bytes > kSacdLsnSize) {
                 throw ScarletBookError("audio sector frame table exceeds the sector");
             }
             parsed.frames.resize(header.frame_info_count);
             for (std::uint8_t index = 0; index < header.frame_info_count; ++index) {
+                const std::uint8_t flags = header.dst_encoded ? parsed.bytes[cursor + 3] : 0;
                 parsed.frames[index] = DecodeAudioFrameInfo(
-                    parsed.bytes[cursor], parsed.bytes[cursor + 1], parsed.bytes[cursor + 2], parsed.bytes[cursor + 3]);
-                cursor += 4;
+                    parsed.bytes[cursor], parsed.bytes[cursor + 1], parsed.bytes[cursor + 2], flags);
+                cursor += frame_bytes;
             }
         }
         for (PacketView& packet : parsed.packets) {
@@ -274,6 +278,84 @@ private:
         return total;
     }
 
+    bool FrameInSector(const ParsedSector& sector, std::uint32_t lsn) {
+        if (sector.frames.empty()) {
+            return false;
+        }
+        std::uint32_t audio_before = 0;
+        std::size_t info = 0;
+        for (const PacketView& packet : sector.packets) {
+            if (packet.data_type != kDataTypeAudio) {
+                continue;
+            }
+            if (packet.frame_start) {
+                if (info >= sector.frames.size()) {
+                    throw ScarletBookError("audio sector has more frame starts than timecodes");
+                }
+                const AudioFrameInfo& frame = sector.frames[info++];
+                if (FrameIndex(frame.minutes, frame.seconds, frame.frames) == track_.start_frame) {
+                    if (audio_before >= audio_per_sector_) {
+                        throw ScarletBookError("track starts past the audio in its first sector");
+                    }
+                    lead_bytes_ = audio_before;
+                    origin_lsn_ = lsn;
+                    return true;
+                }
+            }
+            audio_before += packet.length;
+        }
+        return false;
+    }
+
+    void AlignToStartFrame(const ParsedSector& first) {
+        if (first.frames.empty() || FrameInSector(first, track_.start_lsn)) {
+            return;
+        }
+        for (std::uint32_t lsn = track_.start_lsn + 1; lsn <= end_lsn_; ++lsn) {
+            ParsedSector sector;
+            if (!ReadParsed(lsn, sector)) {
+                break;
+            }
+            if (FrameInSector(sector, lsn)) {
+                return;
+            }
+        }
+        throw ScarletBookError("track frame was not found in the uncompressed stream");
+    }
+
+    void AppendTrackAudio(std::vector<std::uint8_t>& destination, const ParsedSector& sector) {
+        if (sector.frames.empty() && !saw_timecode_) {
+            AppendAudio(destination, sector);
+            return;
+        }
+        saw_timecode_ = saw_timecode_ || !sector.frames.empty();
+        std::size_t info = 0;
+        for (const PacketView& packet : sector.packets) {
+            if (packet.data_type != kDataTypeAudio) {
+                continue;
+            }
+            if (packet.frame_start) {
+                if (info >= sector.frames.size()) {
+                    throw ScarletBookError("audio sector has more frame starts than timecodes");
+                }
+                const AudioFrameInfo& frame = sector.frames[info++];
+                if (!started_ && FrameIndex(frame.minutes, frame.seconds, frame.frames) == track_.start_frame) {
+                    started_ = true;
+                }
+            }
+            if (!started_) {
+                continue;
+            }
+            if (static_cast<std::size_t>(packet.payload) + packet.length > sector.bytes.size()) {
+                throw ScarletBookError("audio packet exceeds the sector");
+            }
+            destination.insert(
+                destination.end(),
+                sector.bytes.begin() + packet.payload,
+                sector.bytes.begin() + packet.payload + packet.length);
+        }
+    }
+
     void AppendAudio(std::vector<std::uint8_t>& destination, const ParsedSector& sector) const {
         for (const PacketView& packet : sector.packets) {
             if (packet.data_type != kDataTypeAudio) {
@@ -290,13 +372,21 @@ private:
         std::size_t filled = 0;
         std::uint64_t position = offset;
         while (filled < destination.size()) {
-            const std::uint64_t sector_index = position / audio_per_sector_;
-            const std::uint64_t skip = position % audio_per_sector_;
-            if (sector_index > 0xFFFFFFFFull || track_.start_lsn > 0xFFFFFFFFu - static_cast<std::uint32_t>(sector_index)) {
+            const std::uint64_t head = audio_per_sector_ - lead_bytes_;
+            std::uint64_t sector_index = 0;
+            std::uint64_t skip = 0;
+            if (position < head) {
+                skip = lead_bytes_ + position;
+            } else {
+                const std::uint64_t rest = position - head;
+                sector_index = 1 + rest / audio_per_sector_;
+                skip = rest % audio_per_sector_;
+            }
+            if (sector_index > 0xFFFFFFFFull || origin_lsn_ > 0xFFFFFFFFu - static_cast<std::uint32_t>(sector_index)) {
                 throw ScarletBookError("uncompressed sector index overflow");
             }
             ParsedSector sector;
-            if (!ReadParsed(track_.start_lsn + static_cast<std::uint32_t>(sector_index), sector)) {
+            if (!ReadParsed(origin_lsn_ + static_cast<std::uint32_t>(sector_index), sector)) {
                 throw ScarletBookError("uncompressed audio sector is outside the ISO");
             }
             std::vector<std::uint8_t> audio;
@@ -325,7 +415,7 @@ private:
                 break;
             }
             ++next_lsn_;
-            AppendAudio(prefix_, sector);
+            AppendTrackAudio(prefix_, sector);
         }
         if (offset > prefix_.size()) {
             return 0;
@@ -550,6 +640,10 @@ private:
     std::uint32_t end_lsn_ = 0;
     bool direct_ = false;
     std::uint32_t audio_per_sector_ = 0;
+    std::uint32_t origin_lsn_ = 0;
+    std::uint32_t lead_bytes_ = 0;
+    bool saw_timecode_ = false;
+    bool started_ = false;
     std::vector<std::uint8_t> prefix_;
     std::uint32_t next_lsn_ = 0;
     bool sequential_done_ = false;

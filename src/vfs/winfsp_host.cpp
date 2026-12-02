@@ -74,6 +74,9 @@ struct OpenHandle {
     std::shared_ptr<FsNode> node;
     std::unique_ptr<TagWriteSession> session;
     std::unique_ptr<VirtualDsfStream> stream;
+    // WinFsp reads one file on several threads. The DSF block cache and the DST
+    // decoder are stateful, so those reads must run one at a time.
+    std::mutex io;
     HANDLE artwork = INVALID_HANDLE_VALUE;
     PVOID dir_buffer = nullptr;
 
@@ -1021,6 +1024,7 @@ VOID HostClose(FSP_FILE_SYSTEM*, PVOID context) {
 NTSTATUS HostRead(FSP_FILE_SYSTEM* filesystem, PVOID context, PVOID buffer, UINT64 offset, ULONG length, PULONG transferred) {
     return Guard(filesystem, [&](HostState& state) {
         auto* handle = static_cast<OpenHandle*>(context);
+        std::lock_guard<std::mutex> io(handle->io);
         *transferred = 0;
         if (handle->node->kind == NodeKind::Directory) {
             return kNtFileIsADirectory;
@@ -1107,6 +1111,7 @@ NTSTATUS HostWrite(
     FSP_FSCTL_FILE_INFO* info) {
     return Guard(filesystem, [&](HostState& state) {
         auto* handle = static_cast<OpenHandle*>(context);
+        std::lock_guard<std::mutex> io(handle->io);
         *transferred = 0;
         if (handle->node->kind == NodeKind::Directory) {
             return kNtFileIsADirectory;
