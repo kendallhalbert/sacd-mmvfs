@@ -49,6 +49,8 @@ struct CatalogIso {
     std::string iso_sha256_prefix;
     std::uint64_t file_size = 0;
     std::uint64_t mtime_ft = 0;
+    // Relative path under the ISO root, one or more NTFS components separated by backslashes.
+    // Directories on the share are kept, and the final component is the .iso file name.
     std::wstring album_folder_name;
     std::vector<CatalogArea> areas;
 };

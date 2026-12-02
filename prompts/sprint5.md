@@ -13,7 +13,8 @@ Implement Sprint 5 (`installer/`): a production Windows Service installer built 
    - `VerifyMountReadiness` (deferred, post-service-start): poll `GetVolumeInformationW` on `MOUNT_POINT` for up to 5 seconds and confirm returned serial matches `VOLUME_SERIAL`.
 
 2. **WiX v5 MSI Project (`installer/msi/`):**
-   - Map all wizard inputs to secure uppercase public MSI properties (`ISO_ROOTS`, `SVC_ACCOUNT_TYPE`, `SVC_USER`, `SVC_PASS` marked `Hidden="yes"`, `MOUNT_POINT`, `AREA_MODE`, `MCH_SUFFIX`, `DATA_DIR`, `VOLUME_SERIAL`, `VOLUME_CREATED`, `DELETE_DATA_ON_UNINSTALL` default `0`).
+   - Map all wizard inputs to secure uppercase public MSI properties (`ISO_ROOTS`, `SVC_ACCOUNT_TYPE`, `SVC_USER`, `SVC_PASS` marked `Hidden="yes"`, `MOUNT_POINT`, `DATA_DIR`, `VOLUME_SERIAL`, `VOLUME_CREATED`, `DELETE_DATA_ON_UNINSTALL` default `0`).
+   - Do not expose `area_mode` or `mch_album_suffix`. No wizard control, MSI property, summary line, or installer document may name either key. `WriteConfigAndAcls` still writes the built-in defaults (`Both` and `[5.1]`) so `config.json` stays valid.
    - Implement the 7 custom wizard dialogs (Prerequisite status, ISO Sources, Service Account [shown automatically when `HAS_UNC_SOURCES=1` or user opts in], Mount Point, MediaMonkey Policy, Cache & Sidecars, Advanced Volume Identity) plus a final summary screen showing the exact path to add in MediaMonkey.
    - Service registration (`ServiceInstall` + `ServiceControl` + `util:ServiceConfig`):
      - Always depend on `WinFsp.Launcher`.
@@ -31,7 +32,7 @@ Implement Sprint 5 (`installer/`): a production Windows Service installer built 
 
 4. **Automated Installer Verification (`tests/installer/verify_msi.ps1`):**
    - Test silent CLI install:
-     `msiexec /i sacd-mmvfs.msi /qn /l*v install.log ISO_ROOTS="C:\TestISOs" MOUNT_POINT="S:" VOLUME_SERIAL="A1B2C3D4" AREA_MODE="StereoOnly"`
+     `msiexec /i sacd-mmvfs.msi /qn /l*v install.log ISO_ROOTS="C:\TestISOs" MOUNT_POINT="S:" VOLUME_SERIAL="A1B2C3D4"`
    - Assert exit code `0`, service state `Running`, `Win32_LogicalDisk.VolumeSerialNumber -eq "A1B2C3D4"`, and verify `SVC_PASS` does not appear anywhere in `install.log` or `config.json`.
    - Test major upgrade preservation (seed a dummy `.id3` sidecar, run upgraded MSI, assert sidecar and `VolumeSerialNumber` survive).
    - Test default uninstall preservation (uninstall with `/qn`, assert service removed, mount gone, and `%ProgramData%\sacd-mmvfs\` sidecars still present).

@@ -134,3 +134,14 @@ When `Flush` or `Cleanup` runs on a dirty virtual `.dsf` handle, validate in thi
 3. **Explicit Tag Removal (0-Byte Sidecar Distinction):**
    * **Sidecar file absent on disk** → serve synthesized Scarlet Book `default_id3_blob`.
    * **Sidecar file exists with `0` bytes** → user explicitly stripped all tags; serve empty ID3 (`Id3Bytes = 0`, `metadata_offset = 0`), do **not** fall back to `default_id3_blob`.
+4. **Multichannel track 1 text repair.** When the catalog text-parser revision changes, delete a 0-byte `mch_track01.id3` so the synthesized tag is served. If that sidecar is a plain ID3v2.3 or v2.4 tag, copy synthesized text frames (`TIT2`, `TPE1`, `TALB`, and the other synthesized `T*` frames) into it only where the same frame is missing or empty. Leave a text frame that already has characters, and leave `POPM`, `TXXX`, `COMM`, and `APIC`, as stored. A track with no sidecar gets a new last-write time on that pass so MediaMonkey's rescan rereads the tag. The revision is stored only after the visible ISOs were parsed.
+
+---
+
+## 5. Virtual Folders and Folder Art
+
+The album directory is the ISO path relative to its `iso_roots` entry, with `.iso` removed. Directories on the share are kept. `\\nas\music\sacd\Miles Davis\Kind of Blue.iso` is `S:\Miles Davis\Kind of Blue\...`. The disc title is written to `TALB` and is not used as the folder name.
+
+When `area_mode` is `Both`, stereo tracks are under `Stereo` and multichannel tracks under `Multichannel`. In any other mode the tracks sit directly in the album folder.
+
+`folder.jpg`, `folder.jpeg`, `folder.png`, and `folder.webp` saved beside the tracks are stored at `data_dir\sidecars\<prefix>\artwork\2ch\` or `artwork\mch\`. `<prefix>` is the first 16 hex characters of SHA-256 over the UTF-8 absolute ISO path. After a restart the same virtual folder lists those files, and opening one reads the sidecar bytes.

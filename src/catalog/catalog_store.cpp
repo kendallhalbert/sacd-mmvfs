@@ -303,6 +303,60 @@ bool EndsWithIso(std::wstring_view name) {
     return tail == L".iso";
 }
 
+constexpr char kTextParserRevision[] = "4";
+
+std::string ReadMeta(sqlite3* db, const char* key) {
+    Statement statement(db, "SELECT value FROM meta WHERE key = ?");
+    sqlite3_bind_text(statement.raw, 1, key, -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(statement.raw) != SQLITE_ROW) {
+        return {};
+    }
+    return ColumnUtf8(statement.raw, 0);
+}
+
+void WriteMeta(sqlite3* db, const char* key, const char* value) {
+    Statement statement(
+        db, "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    sqlite3_bind_text(statement.raw, 1, key, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement.raw, 2, value, -1, SQLITE_TRANSIENT);
+    Check(db, sqlite3_step(statement.raw));
+}
+
+void RepairMultichannelLeadSidecar(SidecarStore& sidecars, CatalogIso& iso) {
+    for (CatalogArea& area : iso.areas) {
+        if (area.area_type != AreaType::Multichannel) {
+            continue;
+        }
+        for (CatalogTrack& track : area.tracks) {
+            if (track.track_num != 1 || !track.has_sidecar) {
+                continue;
+            }
+            const TrackSidecarRef ref{iso.iso_sha256_prefix, area.area_type, track.track_num};
+            if (sidecars.Presence(ref) != SidecarPresence::Present) {
+                continue;
+            }
+            const std::vector<std::uint8_t> current = sidecars.ReadId3(ref);
+            const std::optional<std::vector<std::uint8_t>> filled = FillMissingTextFrames(current, track.default_id3);
+            if (!filled) {
+                continue;
+            }
+            sidecars.WriteId3Atomic(ref, *filled);
+            const ResolvedTrack resolved = sidecars.ResolveTrack(track.audio_bytes, iso.mtime_ft, ref, track.default_id3);
+            track.has_sidecar = resolved.presence != SidecarPresence::Absent;
+            track.sidecar_size = resolved.id3.size();
+            track.sidecar_mtime_ft = resolved.last_write_ft;
+        }
+    }
+}
+
+void RemoveEmptyMultichannelLeadSidecar(SidecarStore& sidecars, const std::wstring& iso_path) {
+    const TrackSidecarRef track{IsoSha256Prefix(iso_path), AreaType::Multichannel, 1};
+    if (sidecars.Presence(track) != SidecarPresence::Empty) {
+        return;
+    }
+    DeleteFileW(sidecars.Id3Path(track).c_str());
+}
+
 std::uint64_t NowFileTime() {
     FILETIME now{};
     GetSystemTimeAsFileTime(&now);
@@ -506,20 +560,77 @@ void DisambiguateFilenames(std::vector<CatalogTrack>& tracks) {
     }
 }
 
-std::wstring AlbumTitle(const Disc& disc, const std::wstring& source_path) {
-    const std::string& utf8 = !disc.text.album_title.empty() ? disc.text.album_title
-        : !disc.text.disc_title.empty()                      ? disc.text.disc_title
-        : !disc.album_catalog_number.empty()                 ? disc.album_catalog_number
-                                                             : disc.disc_catalog_number;
-    if (!utf8.empty()) {
-        return SanitizeNtfsComponent(Utf8ToWide(utf8), L"Album");
+std::wstring SanitizeAlbumPath(std::wstring_view folder) {
+    std::wstring result;
+    std::wstring component;
+    const auto flush = [&]() {
+        if (component.empty()) {
+            return;
+        }
+        if (!result.empty()) {
+            result.push_back(L'\\');
+        }
+        result += SanitizeNtfsComponent(component, L"Album");
+        component.clear();
+    };
+    for (wchar_t ch : folder) {
+        if (ch == L'\\' || ch == L'/') {
+            flush();
+        } else {
+            component.push_back(ch);
+        }
     }
-    const auto slash = source_path.find_last_of(L"\\/");
-    std::wstring stem = slash == std::wstring::npos ? source_path : source_path.substr(slash + 1);
-    if (EndsWithIso(stem)) {
-        stem.resize(stem.size() - 4);
+    flush();
+    if (result.empty()) {
+        return L"Album";
     }
-    return SanitizeNtfsComponent(stem, L"Album");
+    return result;
+}
+
+std::wstring SuffixLastComponent(std::wstring path, const std::wstring& source_path, std::size_t hex_chars) {
+    const auto slash = path.find_last_of(L'\\');
+    const std::wstring head = slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+    std::wstring tail = slash == std::wstring::npos ? std::move(path) : path.substr(slash + 1);
+    tail += HashSuffix(source_path, hex_chars);
+    if (tail.size() > 255) {
+        tail.resize(255);
+    }
+    return head + tail;
+}
+
+std::wstring NormalizeAlbumFolder(sqlite3* db, std::wstring folder, const std::wstring& source_path) {
+    folder = SanitizeAlbumPath(folder);
+    if (!FolderTaken(db, folder, source_path)) {
+        return folder;
+    }
+    const std::wstring short_suffix = SuffixLastComponent(folder, source_path, 8);
+    if (!FolderTaken(db, short_suffix, source_path)) {
+        return short_suffix;
+    }
+    return SuffixLastComponent(folder, source_path, 16);
+}
+
+bool UnderRoot(const std::wstring& path, const std::wstring& root);
+
+// Directories between the ISO root and the file are preserved. The leaf is the file stem.
+std::wstring RelativeAlbumFolder(const std::wstring& iso_path, const std::vector<std::wstring>& roots) {
+    std::wstring root;
+    for (const std::wstring& candidate : roots) {
+        if (UnderRoot(iso_path, candidate) && candidate.size() > root.size()) {
+            root = candidate;
+        }
+    }
+    std::wstring relative;
+    if (!root.empty()) {
+        relative = iso_path.substr(root.size() + 1);
+    } else {
+        const auto slash = iso_path.find_last_of(L"\\/");
+        relative = slash == std::wstring::npos ? iso_path : iso_path.substr(slash + 1);
+    }
+    if (EndsWithIso(relative)) {
+        relative.resize(relative.size() - 4);
+    }
+    return SanitizeAlbumPath(relative);
 }
 
 void AppendArea(
@@ -804,17 +915,7 @@ void CatalogStore::ReplaceIso(CatalogIso iso) {
             throw CatalogError("ISO SHA-256 prefix is invalid");
         }
     }
-    iso.album_folder_name = SanitizeNtfsComponent(iso.album_folder_name, L"Album");
-    if (FolderTaken(impl_->db, iso.album_folder_name, iso.source_path)) {
-        iso.album_folder_name += HashSuffix(iso.source_path, 8);
-        if (iso.album_folder_name.size() > 255) {
-            iso.album_folder_name.resize(255);
-        }
-        if (FolderTaken(impl_->db, iso.album_folder_name, iso.source_path)) {
-            iso.album_folder_name = SanitizeNtfsComponent(iso.album_folder_name, L"Album");
-            iso.album_folder_name += HashSuffix(iso.source_path, 16);
-        }
-    }
+    iso.album_folder_name = NormalizeAlbumFolder(impl_->db, iso.album_folder_name, iso.source_path);
     for (CatalogArea& area : iso.areas) {
         if (!area.folder_name.empty()) {
             area.folder_name = SanitizeNtfsComponent(area.folder_name, L"Area");
@@ -890,15 +991,17 @@ IsoSyncDiff CatalogStore::SyncIsoRoots(const std::vector<std::wstring>& iso_root
         std::wstring path;
         std::uint64_t size = 0;
         std::uint64_t mtime = 0;
+        std::wstring folder;
     };
     std::map<std::wstring, Known> known;
     {
-        Statement statement(impl_->db, "SELECT source_path, file_size, mtime_ft FROM isos");
+        Statement statement(impl_->db, "SELECT source_path, file_size, mtime_ft, album_folder_name FROM isos");
         while (sqlite3_step(statement.raw) == SQLITE_ROW) {
             Known row;
             row.path = ColumnWide(statement.raw, 0);
             row.size = ColumnU64(statement.raw, 1);
             row.mtime = ColumnU64(statement.raw, 2);
+            row.folder = ColumnWide(statement.raw, 3);
             known[Lower(row.path)] = std::move(row);
         }
     }
@@ -916,17 +1019,51 @@ IsoSyncDiff CatalogStore::SyncIsoRoots(const std::vector<std::wstring>& iso_root
     if (!config.data_dir.empty()) {
         sidecars = std::make_unique<SidecarStore>(config.data_dir);
     }
+    const bool refresh_text = ReadMeta(impl_->db, "text_parser_revision") != kTextParserRevision;
 
     IsoSyncDiff diff;
+    const auto record_diff = [&](const std::vector<std::wstring>& old_paths, const std::vector<std::wstring>& new_paths) {
+        std::set<std::wstring> old_set(old_paths.begin(), old_paths.end());
+        std::set<std::wstring> new_set(new_paths.begin(), new_paths.end());
+        for (const std::wstring& path : new_set) {
+            if (old_set.find(path) == old_set.end()) {
+                diff.added.push_back(path);
+            } else {
+                diff.updated.push_back(path);
+            }
+        }
+        for (const std::wstring& path : old_set) {
+            if (new_set.find(path) == new_set.end()) {
+                diff.removed.push_back(path);
+            }
+        }
+    };
     std::set<std::wstring> seen;
+    bool parsed_all = true;
     for (const FoundIso& iso_file : ordered) {
         const std::wstring key = Lower(iso_file.path);
         seen.insert(key);
+        const std::wstring assigned = NormalizeAlbumFolder(
+            impl_->db, RelativeAlbumFolder(iso_file.path, live_roots), iso_file.path);
         const auto previous = known.find(key);
-        if (previous != known.end() && previous->second.size == iso_file.size && previous->second.mtime == iso_file.mtime) {
+        if (!refresh_text && previous != known.end() && previous->second.size == iso_file.size &&
+            previous->second.mtime == iso_file.mtime) {
+            if (_wcsicmp(previous->second.folder.c_str(), assigned.c_str()) != 0) {
+                if (const std::optional<CatalogIso> old = impl_->LoadOne(iso_file.path)) {
+                    CatalogIso renamed = *old;
+                    renamed.album_folder_name = assigned;
+                    const std::vector<std::wstring> old_paths = PathsOf(*old);
+                    ReplaceIso(std::move(renamed));
+                    const std::optional<CatalogIso> stored = impl_->LoadOne(iso_file.path);
+                    record_diff(old_paths, stored ? PathsOf(*stored) : std::vector<std::wstring>{});
+                }
+            }
             continue;
         }
         try {
+            if (refresh_text && sidecars) {
+                RemoveEmptyMultichannelLeadSidecar(*sidecars, iso_file.path);
+            }
             FileIso image(iso_file.path);
             const Disc disc = ParseScarletBook(image, iso_file.path);
             CatalogIso iso;
@@ -934,33 +1071,32 @@ IsoSyncDiff CatalogStore::SyncIsoRoots(const std::vector<std::wstring>& iso_root
             iso.iso_sha256_prefix = IsoSha256Prefix(iso_file.path);
             iso.file_size = iso_file.size;
             iso.mtime_ft = iso_file.mtime;
-            iso.album_folder_name = AlbumTitle(disc, iso_file.path);
+            iso.album_folder_name = assigned;
             if (disc.stereo) {
                 AppendArea(iso, disc, *disc.stereo, config, sidecars.get());
             }
             if (disc.multichannel) {
                 AppendArea(iso, disc, *disc.multichannel, config, sidecars.get());
             }
+            if (refresh_text && sidecars) {
+                RepairMultichannelLeadSidecar(*sidecars, iso);
+            }
+            if (refresh_text) {
+                const std::uint64_t stamped = NowFileTime();
+                for (CatalogArea& area : iso.areas) {
+                    for (CatalogTrack& track : area.tracks) {
+                        if (!track.has_sidecar) {
+                            track.sidecar_mtime_ft = stamped;
+                        }
+                    }
+                }
+            }
             const std::optional<CatalogIso> old = impl_->LoadOne(iso.source_path);
             ReplaceIso(iso);
             const std::optional<CatalogIso> stored = impl_->LoadOne(iso.source_path);
-            const std::vector<std::wstring> old_paths = old ? PathsOf(*old) : std::vector<std::wstring>{};
-            const std::vector<std::wstring> new_paths = stored ? PathsOf(*stored) : std::vector<std::wstring>{};
-            std::set<std::wstring> old_set(old_paths.begin(), old_paths.end());
-            std::set<std::wstring> new_set(new_paths.begin(), new_paths.end());
-            for (const std::wstring& path : new_set) {
-                if (old_set.find(path) == old_set.end()) {
-                    diff.added.push_back(path);
-                } else {
-                    diff.updated.push_back(path);
-                }
-            }
-            for (const std::wstring& path : old_set) {
-                if (new_set.find(path) == new_set.end()) {
-                    diff.removed.push_back(path);
-                }
-            }
+            record_diff(old ? PathsOf(*old) : std::vector<std::wstring>{}, stored ? PathsOf(*stored) : std::vector<std::wstring>{});
         } catch (const ScarletBookError&) {
+            parsed_all = false;
         }
     }
 
@@ -986,6 +1122,11 @@ IsoSyncDiff CatalogStore::SyncIsoRoots(const std::vector<std::wstring>& iso_root
         Transaction transaction(impl_->db);
         impl_->DeletePath(entry.second.path);
         transaction.Commit();
+    }
+    // A share that is not visible yet must not freeze the old track text.
+    const bool offline_with_catalog = found.empty() && !known.empty();
+    if (refresh_text && parsed_all && !offline_with_catalog) {
+        WriteMeta(impl_->db, "text_parser_revision", kTextParserRevision);
     }
     return diff;
 }

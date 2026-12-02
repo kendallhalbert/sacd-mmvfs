@@ -126,7 +126,9 @@ $expectedSerial = "{0:X8}" -f $serialValue
 $process = $null
 
 try {
-    $isoPath = Join-Path $isoRoot "album.iso"
+    $artistDir = Join-Path $isoRoot "Artist"
+    New-Item -ItemType Directory -Path $artistDir | Out-Null
+    $isoPath = Join-Path $artistDir "album.iso"
     New-StereoIso $isoPath
     $configPath = Join-Path $root "config.json"
     @"
@@ -161,7 +163,7 @@ try {
     }
 
     $process = Start-Host
-    $track = "$letter`:\Sync Album\Stereo\01 - Opening.dsf"
+    $track = "$letter`:\Artist\album\Stereo\01 - Opening.dsf"
     Wait-For { Test-Path -LiteralPath $track } 30 "The virtual DSF did not appear. See $dataDir\logs\sacd-mmvfs.log"
     $firstSerial = Read-Serial
     if ($firstSerial -ne $expectedSerial) {
@@ -189,7 +191,7 @@ try {
     }
     if (-not $denied) { Fail "Rename-Item on a virtual DSF was not access-denied." }
 
-    $cover = "$letter`:\Sync Album\Stereo\folder.jpg"
+    $cover = "$letter`:\Artist\album\Stereo\folder.jpg"
     $jpeg = [byte[]](0xFF, 0xD8, 0xFF, 0xD9)
     [IO.File]::WriteAllBytes($cover, $jpeg)
     $utf8 = New-Object Text.UTF8Encoding $false

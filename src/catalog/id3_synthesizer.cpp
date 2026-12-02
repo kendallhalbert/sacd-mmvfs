@@ -9,6 +9,8 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -72,6 +74,156 @@ std::string PaddedFraction(std::uint32_t number, std::uint32_t count) {
 
 const std::string& FirstNonEmpty(const std::string& first, const std::string& second) {
     return !first.empty() ? first : second;
+}
+
+struct ParsedFrame {
+    char id[4] = {};
+    std::vector<std::uint8_t> data;
+};
+
+struct ParsedTag {
+    int version = 0;
+    std::uint8_t flags = 0;
+    std::vector<ParsedFrame> frames;
+};
+
+bool SameId(const char left[4], const char right[4]) {
+    return left[0] == right[0] && left[1] == right[1] && left[2] == right[2] && left[3] == right[3];
+}
+
+bool IsTextFrame(const char id[4]) {
+    return id[0] == 'T' && !(id[1] == 'X' && id[2] == 'X' && id[3] == 'X');
+}
+
+bool TextPayloadEmpty(std::span<const std::uint8_t> data) {
+    if (data.empty()) {
+        return true;
+    }
+    const std::uint8_t encoding = data[0];
+    const std::span<const std::uint8_t> text = data.subspan(1);
+    if (encoding == 0 || encoding == 3) {
+        for (const std::uint8_t byte : text) {
+            if (byte != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (encoding != 1 && encoding != 2) {
+        return false;
+    }
+    std::size_t index = 0;
+    if (encoding == 1 && text.size() >= 2 &&
+        ((text[0] == 0xFF && text[1] == 0xFE) || (text[0] == 0xFE && text[1] == 0xFF))) {
+        index = 2;
+    }
+    for (; index + 1 < text.size(); index += 2) {
+        if (text[index] != 0 || text[index + 1] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool FrameHeaderBlocked(int version, std::uint8_t status, std::uint8_t format) {
+    if (version == 3) {
+        return (format & 0xE0) != 0;
+    }
+    return (format & 0x4F) != 0 || (status & 0x80) != 0;
+}
+
+std::uint32_t ReadBe32(const std::uint8_t* bytes) {
+    return (static_cast<std::uint32_t>(bytes[0]) << 24) | (static_cast<std::uint32_t>(bytes[1]) << 16) |
+           (static_cast<std::uint32_t>(bytes[2]) << 8) | static_cast<std::uint32_t>(bytes[3]);
+}
+
+std::optional<ParsedTag> ParsePlainTag(std::span<const std::uint8_t> bytes) {
+    if (bytes.size() < 10 || bytes[0] != 'I' || bytes[1] != 'D' || bytes[2] != '3') {
+        return std::nullopt;
+    }
+    if ((bytes[3] != 3 && bytes[3] != 4) || bytes[4] != 0) {
+        return std::nullopt;
+    }
+    const std::uint8_t flags = bytes[5];
+    if ((flags & 0xC0) != 0 || (bytes[3] == 4 && (flags & 0x10) != 0)) {
+        return std::nullopt;
+    }
+    std::uint32_t body = 0;
+    if (!DecodeSynchsafe32(bytes.data() + 6, body) || static_cast<std::uint64_t>(body) + 10 > bytes.size()) {
+        return std::nullopt;
+    }
+    ParsedTag tag;
+    tag.version = bytes[3];
+    tag.flags = flags;
+    std::size_t cursor = 10;
+    const std::size_t end = 10 + body;
+    while (cursor + 10 <= end) {
+        if (bytes[cursor] == 0) {
+            break;
+        }
+        ParsedFrame frame;
+        frame.id[0] = static_cast<char>(bytes[cursor]);
+        frame.id[1] = static_cast<char>(bytes[cursor + 1]);
+        frame.id[2] = static_cast<char>(bytes[cursor + 2]);
+        frame.id[3] = static_cast<char>(bytes[cursor + 3]);
+        for (const char unit : frame.id) {
+            const bool ok = (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9');
+            if (!ok) {
+                return std::nullopt;
+            }
+        }
+        std::uint32_t size = 0;
+        if (tag.version == 4) {
+            if (!DecodeSynchsafe32(bytes.data() + cursor + 4, size)) {
+                return std::nullopt;
+            }
+        } else {
+            size = ReadBe32(bytes.data() + cursor + 4);
+        }
+        if (FrameHeaderBlocked(tag.version, bytes[cursor + 8], bytes[cursor + 9])) {
+            return std::nullopt;
+        }
+        if (cursor + 10ull + size > end) {
+            return std::nullopt;
+        }
+        frame.data.assign(bytes.begin() + static_cast<std::ptrdiff_t>(cursor + 10),
+                          bytes.begin() + static_cast<std::ptrdiff_t>(cursor + 10 + size));
+        tag.frames.push_back(std::move(frame));
+        cursor += 10ull + size;
+    }
+    return tag;
+}
+
+void AppendFrame(std::vector<std::uint8_t>& out, int version, const ParsedFrame& frame) {
+    out.push_back(static_cast<std::uint8_t>(frame.id[0]));
+    out.push_back(static_cast<std::uint8_t>(frame.id[1]));
+    out.push_back(static_cast<std::uint8_t>(frame.id[2]));
+    out.push_back(static_cast<std::uint8_t>(frame.id[3]));
+    if (version == 4) {
+        std::uint8_t size[4] = {};
+        EncodeSynchsafe32(static_cast<std::uint32_t>(frame.data.size()), size);
+        out.insert(out.end(), size, size + 4);
+    } else {
+        AppendBe32(out, static_cast<std::uint32_t>(frame.data.size()));
+    }
+    out.push_back(0);
+    out.push_back(0);
+    out.insert(out.end(), frame.data.begin(), frame.data.end());
+}
+
+std::vector<std::uint8_t> SerializeTag(const ParsedTag& tag) {
+    std::vector<std::uint8_t> out(10, 0);
+    out[0] = 'I';
+    out[1] = 'D';
+    out[2] = '3';
+    out[3] = static_cast<std::uint8_t>(tag.version);
+    out[5] = tag.flags;
+    for (const ParsedFrame& frame : tag.frames) {
+        AppendFrame(out, tag.version, frame);
+    }
+    const std::uint32_t body = static_cast<std::uint32_t>(out.size() - 10);
+    EncodeSynchsafe32(body, out.data() + 6);
+    return out;
 }
 
 }  // namespace
@@ -142,6 +294,45 @@ std::vector<std::uint8_t> SynthesizeDefaultId3(
     fields.area_mode = config.area_mode;
     fields.mch_album_suffix = config.mch_album_suffix;
     return SynthesizeId3v23(fields);
+}
+
+std::optional<std::vector<std::uint8_t>> FillMissingTextFrames(
+    std::span<const std::uint8_t> sidecar,
+    std::span<const std::uint8_t> synthesized) {
+    const std::optional<ParsedTag> target = ParsePlainTag(sidecar);
+    const std::optional<ParsedTag> source = ParsePlainTag(synthesized);
+    if (!target || !source) {
+        return std::nullopt;
+    }
+    ParsedTag merged = *target;
+    bool changed = false;
+    std::vector<ParsedFrame> added;
+    for (const ParsedFrame& frame : source->frames) {
+        if (!IsTextFrame(frame.id) || TextPayloadEmpty(frame.data)) {
+            continue;
+        }
+        bool found = false;
+        for (ParsedFrame& existing : merged.frames) {
+            if (!SameId(existing.id, frame.id)) {
+                continue;
+            }
+            found = true;
+            if (TextPayloadEmpty(existing.data)) {
+                existing.data = frame.data;
+                changed = true;
+            }
+            break;
+        }
+        if (!found) {
+            added.push_back(frame);
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return std::nullopt;
+    }
+    merged.frames.insert(merged.frames.begin(), added.begin(), added.end());
+    return SerializeTag(merged);
 }
 
 }  // namespace sacdmmvfs

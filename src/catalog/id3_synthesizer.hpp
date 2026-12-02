@@ -4,6 +4,8 @@
 #include "core/sacd_model.hpp"
 
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -52,5 +54,12 @@ std::vector<std::uint8_t> SynthesizeDefaultId3(
     const Area& area,
     const Track& track,
     const ServiceConfig& config);
+
+// Copies text frames from synthesized into sidecar when that frame is missing or empty.
+// A non-empty text frame, and every non-text frame, stay as they are.
+// Returns nullopt when sidecar is not a plain ID3v2.3 or v2.4 tag, or nothing was missing.
+std::optional<std::vector<std::uint8_t>> FillMissingTextFrames(
+    std::span<const std::uint8_t> sidecar,
+    std::span<const std::uint8_t> synthesized);
 
 }  // namespace sacdmmvfs

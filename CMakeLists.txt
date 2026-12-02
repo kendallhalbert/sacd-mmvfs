@@ -98,6 +98,16 @@ add_executable(sacd-mmvfs
 target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp delayimp)
 target_link_options(sacd-mmvfs PRIVATE "/DELAYLOAD:winfsp-x64.dll")
 
+add_library(mm_qualify STATIC tests/mm_qualify/qualify.cpp)
+target_include_directories(mm_qualify PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+target_link_libraries(mm_qualify PUBLIC unofficial::sqlite3::sqlite3)
+
+add_executable(mm_db_check tests/mm_qualify/mm_db_check.cpp)
+target_link_libraries(mm_db_check PRIVATE mm_qualify)
+
+add_executable(verify_id3_sidecars tests/mm_qualify/verify_id3_sidecars.cpp)
+target_link_libraries(verify_id3_sidecars PRIVATE mm_qualify)
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(sacd_tests
@@ -109,10 +119,12 @@ if(BUILD_TESTING)
     tests/test_id3_synthesizer.cpp
     tests/test_sidecar.cpp
     tests/test_tag_write_sm.cpp
+    tests/test_mm_db_check.cpp
   )
   target_link_libraries(sacd_tests
     PRIVATE
       sacd_core
+      mm_qualify
       Catch2::Catch2WithMain
       nlohmann_json::nlohmann_json
   )
@@ -131,7 +143,7 @@ set(SACD_RUNTIME_DLLS
   "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/avcodec-63.dll"
   "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/bin/avutil-61.dll"
 )
-set(SACD_RUNTIME_TARGETS sacd-mmvfs dsf_parity_check)
+set(SACD_RUNTIME_TARGETS sacd-mmvfs dsf_parity_check mm_db_check verify_id3_sidecars)
 if(TARGET sacd_tests)
   list(APPEND SACD_RUNTIME_TARGETS sacd_tests)
 endif()

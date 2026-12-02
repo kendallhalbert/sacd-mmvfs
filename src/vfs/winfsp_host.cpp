@@ -223,12 +223,43 @@ void HostState::ReplaceTreeUnlocked(const VirtualTree& tree) {
     std::unordered_map<std::wstring, std::shared_ptr<FsNode>> next_map;
     next_map.emplace(L"\\", next_root);
 
+    const auto ensure_dir = [&](const std::shared_ptr<FsNode>& parent, const std::wstring& name) {
+        const std::wstring path = parent->path == L"\\" ? L"\\" + name : parent->path + L"\\" + name;
+        const auto found = next_map.find(LowerCopy(path));
+        if (found != next_map.end()) {
+            return found->second;
+        }
+        auto node = std::make_shared<FsNode>();
+        node->kind = NodeKind::Directory;
+        node->name = name;
+        node->path = path;
+        node->index = next_index++;
+        parent->children.push_back(node);
+        next_map.emplace(LowerCopy(path), node);
+        return node;
+    };
+
     for (const CatalogIso& iso : tree.isos) {
-        auto album = std::make_shared<FsNode>();
-        album->kind = NodeKind::Directory;
-        album->name = iso.album_folder_name;
-        album->path = L"\\" + iso.album_folder_name;
-        album->index = next_index++;
+        std::shared_ptr<FsNode> album = next_root;
+        std::wstring component;
+        const auto descend = [&]() {
+            if (component.empty()) {
+                return;
+            }
+            album = ensure_dir(album, component);
+            component.clear();
+        };
+        for (wchar_t ch : iso.album_folder_name) {
+            if (ch == L'\\' || ch == L'/') {
+                descend();
+            } else {
+                component.push_back(ch);
+            }
+        }
+        descend();
+        if (album == next_root) {
+            album = ensure_dir(next_root, L"Album");
+        }
         album->iso_mtime = iso.mtime_ft;
         album->iso_path = iso.source_path;
         for (const CatalogArea& area : iso.areas) {
@@ -290,8 +321,6 @@ void HostState::ReplaceTreeUnlocked(const VirtualTree& tree) {
                 next_map.emplace(LowerCopy(node->path), node);
             }
         }
-        next_root->children.push_back(album);
-        next_map.emplace(LowerCopy(album->path), album);
     }
 
     root = std::move(next_root);
@@ -759,6 +788,30 @@ NTSTATUS HostSetVolumeLabel(FSP_FILE_SYSTEM*, PWSTR, FSP_FSCTL_VOLUME_INFO*) {
     return kNtAccessDenied;
 }
 
+bool StoredArtworkExists(HostState& state, const std::wstring& path) {
+    std::wstring parent_path;
+    std::wstring name;
+    if (!SplitPath(path, parent_path, name) || !SidecarStore::IsWhitelistedArtwork(name) || state.sidecars == nullptr) {
+        return false;
+    }
+    std::shared_ptr<FsNode> parent;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        parent = state.FindUnlocked(parent_path);
+    }
+    if (!parent || !parent->content_dir) {
+        return false;
+    }
+    std::wstring real_path;
+    try {
+        real_path = state.sidecars->ArtworkDirectory(parent->prefix, parent->area) + L"\\" + name;
+    } catch (const std::exception&) {
+        return false;
+    }
+    const DWORD attributes = GetFileAttributesW(real_path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
 NTSTATUS HostGetSecurityByName(
     FSP_FILE_SYSTEM* filesystem,
     PWSTR file_name,
@@ -771,6 +824,12 @@ NTSTATUS HostGetSecurityByName(
         {
             std::lock_guard<std::mutex> lock(state.mu);
             node = state.FindUnlocked(path);
+        }
+        if (!node && StoredArtworkExists(state, path)) {
+            if (attributes != nullptr) {
+                *attributes = FILE_ATTRIBUTE_ARCHIVE;
+            }
+            return state.CopySecurity(descriptor, descriptor_size);
         }
         if (!node) {
             std::wstring parent;
@@ -967,11 +1026,13 @@ NTSTATUS HostRead(FSP_FILE_SYSTEM* filesystem, PVOID context, PVOID buffer, UINT
             return kNtFileIsADirectory;
         }
         if (handle->node->kind == NodeKind::Artwork) {
-            OVERLAPPED overlapped{};
-            overlapped.Offset = static_cast<DWORD>(offset);
-            overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            LARGE_INTEGER position{};
+            position.QuadPart = static_cast<LONGLONG>(offset);
+            if (SetFilePointerEx(handle->artwork, position, nullptr, FILE_BEGIN) == FALSE) {
+                return WinStatus(GetLastError());
+            }
             DWORD got = 0;
-            if (ReadFile(handle->artwork, buffer, length, &got, &overlapped) == FALSE) {
+            if (ReadFile(handle->artwork, buffer, length, &got, nullptr) == FALSE) {
                 if (GetLastError() == ERROR_HANDLE_EOF) {
                     return kNtSuccess;
                 }
@@ -1058,11 +1119,13 @@ NTSTATUS HostWrite(
                 }
                 offset = static_cast<UINT64>(size.QuadPart);
             }
-            OVERLAPPED overlapped{};
-            overlapped.Offset = static_cast<DWORD>(offset);
-            overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            LARGE_INTEGER position{};
+            position.QuadPart = static_cast<LONGLONG>(offset);
+            if (SetFilePointerEx(handle->artwork, position, nullptr, FILE_BEGIN) == FALSE) {
+                return WinStatus(GetLastError());
+            }
             DWORD got = 0;
-            if (WriteFile(handle->artwork, buffer, length, &got, &overlapped) == FALSE) {
+            if (WriteFile(handle->artwork, buffer, length, &got, nullptr) == FALSE) {
                 return WinStatus(GetLastError());
             }
             *transferred = got;

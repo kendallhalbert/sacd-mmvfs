@@ -238,7 +238,40 @@ void AssignTrackText(TrackText& text, std::uint8_t type, std::string value) {
     }
 }
 
-void ParseTrackTextBlock(Area& area, const std::uint8_t* block, std::size_t block_size, std::uint8_t character_set) {
+bool IsEnglish(const std::string& code) {
+    return code.size() == 2 && (code[0] == 'e' || code[0] == 'E') && (code[1] == 'n' || code[1] == 'N');
+}
+
+void ApplyTextItems(
+    Track& track,
+    const std::uint8_t* block,
+    std::size_t block_size,
+    std::uint16_t position,
+    std::uint8_t character_set) {
+    if (position == 0 || static_cast<std::size_t>(position) + 4 > block_size) {
+        return;
+    }
+    const std::uint8_t amount = block[position];
+    std::size_t cursor = static_cast<std::size_t>(position) + 4;
+    for (std::uint8_t item = 0; item < amount && cursor + 2 <= block_size; ++item) {
+        const std::uint8_t type = block[cursor];
+        cursor += 2;
+        if (cursor >= block_size) {
+            break;
+        }
+        const std::size_t start = cursor;
+        while (cursor < block_size && block[cursor] != 0) {
+            ++cursor;
+        }
+        AssignTrackText(track.text, type, DecodeBytes(block + start, cursor - start, character_set));
+        while (cursor < block_size && block[cursor] == 0) {
+            ++cursor;
+        }
+    }
+}
+
+// One SACDTTxt sector per language: the selected sector is a single row of track pointers.
+void ParseTrackTextRow(Area& area, const std::uint8_t* block, std::size_t block_size, std::uint8_t character_set) {
     if (block_size < 8 || !HasSignature(block, block_size, "SACDTTxt")) {
         return;
     }
@@ -247,33 +280,60 @@ void ParseTrackTextBlock(Area& area, const std::uint8_t* block, std::size_t bloc
         return;
     }
     for (std::size_t track = 0; track < track_count; ++track) {
-        const std::uint16_t position = Be16(block + 8 + track * 2);
-        if (position == 0 || static_cast<std::size_t>(position) + 4 > block_size) {
-            continue;
+        ApplyTextItems(area.tracks[track], block, block_size, Be16(block + 8 + track * 2), character_set);
+    }
+}
+
+// One SACDTTxt block holds every text channel. Pointers are channel-major, then track.
+// The first real item starts at byte 4096. A zero pointer means that channel has no text for the track.
+void ParseTrackTextMatrix(Area& area, const std::uint8_t* block, std::size_t block_size, std::uint8_t fallback_charset) {
+    if (block_size < 8 || !HasSignature(block, block_size, "SACDTTxt")) {
+        return;
+    }
+    const std::size_t track_count = area.tracks.size();
+    if (track_count == 0) {
+        return;
+    }
+    const std::size_t channels = area.languages.empty() ? 1 : area.languages.size();
+    const auto pointer_at = [&](std::size_t channel, std::size_t track) -> std::uint16_t {
+        const std::size_t offset = 8 + (channel * track_count + track) * 2;
+        if (offset >= 4096 || offset + 2 > block_size) {
+            return 0;
         }
-        const std::uint8_t amount = block[position];
-        std::size_t cursor = static_cast<std::size_t>(position) + 4;
-        for (std::uint8_t item = 0; item < amount && cursor + 2 <= block_size; ++item) {
-            const std::uint8_t type = block[cursor];
-            cursor += 2;
-            if (cursor >= block_size) {
-                break;
-            }
-            const std::size_t start = cursor;
-            while (cursor < block_size && block[cursor] != 0) {
-                ++cursor;
-            }
-            AssignTrackText(area.tracks[track].text, type, DecodeBytes(block + start, cursor - start, character_set));
-            while (cursor < block_size && block[cursor] == 0) {
-                ++cursor;
+        return Be16(block + offset);
+    };
+    const auto charset_for = [&](std::size_t channel) -> std::uint8_t {
+        if (channel < area.languages.size()) {
+            return area.languages[channel].character_set;
+        }
+        return fallback_charset;
+    };
+    std::size_t preferred = 0;
+    for (std::size_t channel = 0; channel < channels && channel < area.languages.size(); ++channel) {
+        if (IsEnglish(area.languages[channel].language_code)) {
+            preferred = channel;
+            break;
+        }
+    }
+    for (std::size_t track = 0; track < track_count; ++track) {
+        std::size_t chosen = preferred;
+        std::uint16_t position = pointer_at(chosen, track);
+        if (position == 0) {
+            for (std::size_t channel = 0; channel < channels; ++channel) {
+                const std::uint16_t candidate = pointer_at(channel, track);
+                if (candidate != 0) {
+                    chosen = channel;
+                    position = candidate;
+                    break;
+                }
             }
         }
+        ApplyTextItems(area.tracks[track], block, block_size, position, charset_for(chosen));
     }
 }
 
 void ParseAreaTables(Area& area, const std::vector<std::uint8_t>& toc, std::uint8_t text_charset) {
     const std::size_t sector_count = toc.size() / kSacdLsnSize;
-    std::size_t text_sector = 0;
     bool text_seen = false;
     for (std::size_t sector = 1; sector < sector_count;) {
         const std::uint8_t* pointer = toc.data() + sector * kSacdLsnSize;
@@ -303,39 +363,50 @@ void ParseAreaTables(Area& area, const std::vector<std::uint8_t>& toc, std::uint
             }
             sector += 2;
         } else if (HasSignature(pointer, kSacdLsnSize, "SACDTTxt")) {
-            if (!text_seen) {
-                text_sector = sector;
-                text_seen = true;
-            }
+            text_seen = true;
             ++sector;
         } else {
             ++sector;
         }
     }
-    if (text_seen) {
+    if (!text_seen) {
+        return;
+    }
+    std::vector<std::size_t> text_sectors;
+    for (std::size_t sector = 1; sector < sector_count; ++sector) {
+        if (HasSignature(toc.data() + sector * kSacdLsnSize, kSacdLsnSize, "SACDTTxt")) {
+            text_sectors.push_back(sector);
+        }
+    }
+    if (text_sectors.empty()) {
+        return;
+    }
+    if (text_sectors.size() > 1) {
         int ordinal = 0;
-        std::size_t chosen_sector = text_sector;
-        for (std::size_t sector = 1; sector < sector_count; ++sector) {
-            const std::uint8_t* pointer = toc.data() + sector * kSacdLsnSize;
-            if (!HasSignature(pointer, kSacdLsnSize, "SACDTTxt")) {
-                continue;
-            }
+        std::size_t chosen_sector = text_sectors.front();
+        std::uint8_t chosen_charset = text_charset;
+        for (std::size_t sector : text_sectors) {
             if (ordinal < static_cast<int>(area.languages.size())) {
                 const Locale& language = area.languages[static_cast<std::size_t>(ordinal)];
                 if (ordinal == 0) {
                     chosen_sector = sector;
-                    text_charset = language.character_set;
+                    chosen_charset = language.character_set;
                 }
-                if (language.language_code == "en") {
+                if (IsEnglish(language.language_code)) {
                     chosen_sector = sector;
-                    text_charset = language.character_set;
+                    chosen_charset = language.character_set;
                     break;
                 }
             }
             ++ordinal;
         }
-        ParseTrackTextBlock(area, toc.data() + chosen_sector * kSacdLsnSize, toc.size() - chosen_sector * kSacdLsnSize, text_charset);
+        ParseTrackTextRow(
+            area, toc.data() + chosen_sector * kSacdLsnSize, toc.size() - chosen_sector * kSacdLsnSize, chosen_charset);
+        return;
     }
+    const std::size_t chosen_sector = text_sectors.front();
+    ParseTrackTextMatrix(
+        area, toc.data() + chosen_sector * kSacdLsnSize, toc.size() - chosen_sector * kSacdLsnSize, text_charset);
 }
 
 Area ParseArea(const IsoRandomAccess& iso, std::uint32_t sector_size, std::uint32_t sector_offset, std::uint32_t start_lsn, std::uint16_t sector_count, AreaType type) {

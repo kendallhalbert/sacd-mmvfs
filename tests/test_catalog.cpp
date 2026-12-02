@@ -1,12 +1,16 @@
 #include "catalog/catalog_store.hpp"
+#include "catalog/id3_synthesizer.hpp"
+#include "catalog/sidecar_store.hpp"
 #include "core/iso_file.hpp"
 #include "core/scarlet_book_parser.hpp"
 #include "core/virtual_dsf_stream.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <sqlite3.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <string>
@@ -73,6 +77,62 @@ void PutBe32(std::vector<std::uint8_t>& image, std::uint64_t offset, std::uint32
         static_cast<std::uint8_t>(value),
     };
     Place(image, offset, bytes, 4);
+}
+
+void PutTextItem(std::vector<std::uint8_t>& image, std::uint64_t offset, const char* text) {
+    Put8(image, offset, 1);
+    Put8(image, offset + 4, 0x01);
+    Put8(image, offset + 5, 0x20);
+    Place(image, offset + 6, text, std::strlen(text) + 1);
+}
+
+std::vector<std::uint8_t> MatrixTextIso() {
+    std::vector<std::uint8_t> image;
+    const std::uint64_t master = 510ull * 2048u;
+    Place(image, master, "SACDMTOC", 8);
+    Put8(image, master + 0x008, 1);
+    Put8(image, master + 0x009, 20);
+    PutBe32(image, master + 0x040, 520);
+    PutBe16(image, master + 0x054, 5);
+
+    const std::uint64_t area = 520ull * 2048u;
+    Place(image, area, "MULCHTOC", 8);
+    Put8(image, area + 0x008, 1);
+    Put8(image, area + 0x009, 20);
+    PutBe16(image, area + 0x00A, 5);
+    Put8(image, area + 0x014, 0x04);
+    Put8(image, area + 0x020, 6);
+    Put8(image, area + 0x045, 2);
+    Place(image, area + 0x058, "ja", 2);
+    Put8(image, area + 0x05A, 2);
+    Place(image, area + 0x05C, "en", 2);
+    Put8(image, area + 0x05E, 2);
+
+    const std::uint64_t text = 522ull * 2048u;
+    Place(image, text, "SACDTTxt", 8);
+    PutBe16(image, text + 8, 0);
+    PutBe16(image, text + 10, 32);
+    PutBe16(image, text + 12, 4096);
+    PutBe16(image, text + 14, 0);
+    PutTextItem(image, text + 32, "Second");
+    PutTextItem(image, text + 4096, "Opening");
+    if (image.size() < 525u * 2048u) {
+        image.resize(525u * 2048u);
+    }
+    return image;
+}
+
+void SetTextRevision(const std::wstring& database, const char* revision) {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open16(database.c_str(), &raw) == SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    const char* sql = "INSERT INTO meta(key, value) VALUES ('text_parser_revision', ?1) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+    REQUIRE(sqlite3_prepare_v2(raw, sql, -1, &statement, nullptr) == SQLITE_OK);
+    sqlite3_bind_text(statement, 1, revision, -1, SQLITE_TRANSIENT);
+    REQUIRE(sqlite3_step(statement) == SQLITE_DONE);
+    sqlite3_finalize(statement);
+    sqlite3_close(raw);
 }
 
 void WriteFileBytes(const std::wstring& path, const std::vector<std::uint8_t>& bytes) {
@@ -222,14 +282,14 @@ TEST_CASE("catalog sync reparses only changed ISOs", "[catalog]") {
 
     sacdmmvfs::CatalogStore store(temp.path + L"\\catalog.db");
     const sacdmmvfs::IsoSyncDiff added = store.SyncIsoRoots(config.iso_roots, config);
-    const std::wstring track_path = L"\\Sync Album\\Stereo\\01 - Opening.dsf";
+    const std::wstring track_path = L"\\album\\Stereo\\01 - Opening.dsf";
     CHECK(Contains(added.added, track_path));
     CHECK(added.updated.empty());
     CHECK(added.removed.empty());
 
     sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
     REQUIRE(tree.isos.size() == 1);
-    CHECK(tree.isos[0].album_folder_name == L"Sync Album");
+    CHECK(tree.isos[0].album_folder_name == L"album");
     REQUIRE(tree.isos[0].areas.size() == 1);
     CHECK(tree.isos[0].areas[0].folder_name == L"Stereo");
     REQUIRE(tree.isos[0].areas[0].tracks.size() == 1);
@@ -287,10 +347,206 @@ TEST_CASE("catalog sync reparses only changed ISOs", "[catalog]") {
     WriteFileBytes(iso_path, image);
     sacdmmvfs::CatalogStore stereo(temp.path + L"\\stereo.db");
     const sacdmmvfs::IsoSyncDiff single = stereo.SyncIsoRoots(config.iso_roots, config);
-    CHECK(Contains(single.added, L"\\Sync Album\\01 - Opening.dsf"));
+    CHECK(Contains(single.added, L"\\album\\01 - Opening.dsf"));
     const sacdmmvfs::VirtualTree flat = stereo.LoadVirtualTree();
     REQUIRE(flat.isos.size() == 1);
     CHECK(flat.isos[0].areas[0].folder_name.empty());
+}
+
+TEST_CASE("virtual folders follow directories under the ISO root", "[catalog]") {
+    TempDir temp{MakeTempDir(L"sacd-mmvfs-tree-")};
+    const std::wstring artist = temp.path + L"\\Miles Davis";
+    REQUIRE(CreateDirectoryW(artist.c_str(), nullptr) != FALSE);
+    const std::wstring iso_path = artist + L"\\Kind of Blue.iso";
+    WriteFileBytes(iso_path, StereoIso());
+
+    sacdmmvfs::ServiceConfig config;
+    config.area_mode = sacdmmvfs::AreaMode::Both;
+    config.mch_album_suffix = "[5.1]";
+    config.data_dir = temp.path;
+    config.iso_roots = {temp.path};
+
+    sacdmmvfs::CatalogStore store(temp.path + L"\\catalog.db");
+    const sacdmmvfs::IsoSyncDiff added = store.SyncIsoRoots(config.iso_roots, config);
+    const std::wstring track = L"\\Miles Davis\\Kind of Blue\\Stereo\\01 - Opening.dsf";
+    CHECK(Contains(added.added, track));
+    sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+    REQUIRE(tree.isos.size() == 1);
+    CHECK(tree.isos[0].album_folder_name == L"Miles Davis\\Kind of Blue");
+
+    tree.isos[0].album_folder_name = L"Sync Album";
+    store.ReplaceIso(std::move(tree.isos[0]));
+    const sacdmmvfs::IsoSyncDiff migrated = store.SyncIsoRoots(config.iso_roots, config);
+    CHECK(Contains(migrated.removed, L"\\Sync Album\\Stereo\\01 - Opening.dsf"));
+    CHECK(Contains(migrated.added, track));
+    CHECK(store.LoadVirtualTree().isos[0].album_folder_name == L"Miles Davis\\Kind of Blue");
+}
+
+TEST_CASE("an older text parser revision reparses unchanged ISOs and drops an empty multichannel track 1 sidecar", "[catalog]") {
+    TempDir temp{MakeTempDir(L"sacd-mmvfs-text-")};
+    const std::wstring iso_path = temp.path + L"\\album.iso";
+    WriteFileBytes(iso_path, MatrixTextIso());
+    const std::wstring database = temp.path + L"\\catalog.db";
+
+    sacdmmvfs::ServiceConfig config;
+    config.area_mode = sacdmmvfs::AreaMode::Both;
+    config.mch_album_suffix = "[5.1]";
+    config.data_dir = temp.path;
+    config.iso_roots = {temp.path};
+
+    std::string prefix;
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        REQUIRE(tree.isos[0].areas.size() == 1);
+        REQUIRE(tree.isos[0].areas[0].tracks.size() == 2);
+        CHECK(tree.isos[0].areas[0].tracks[0].filename == L"01 - Opening.dsf");
+        CHECK(tree.isos[0].areas[0].tracks[1].filename == L"02 - Second.dsf");
+        prefix = tree.isos[0].iso_sha256_prefix;
+        sacdmmvfs::CatalogIso stale = tree.isos[0];
+        stale.areas[0].tracks[0].filename = L"01 - Track.dsf";
+        store.ReplaceIso(std::move(stale));
+    }
+
+    sacdmmvfs::SidecarStore sidecars(temp.path);
+    const sacdmmvfs::TrackSidecarRef lead{prefix, sacdmmvfs::AreaType::Multichannel, 1};
+    const sacdmmvfs::TrackSidecarRef next{prefix, sacdmmvfs::AreaType::Multichannel, 2};
+    sidecars.WriteId3Atomic(lead, {});
+    const std::uint8_t kept[] = {9, 9, 9};
+    sidecars.WriteId3Atomic(next, kept);
+    SetTextRevision(database, "2");
+
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        CHECK(tree.isos[0].areas[0].tracks[0].filename == L"01 - Opening.dsf");
+        CHECK(tree.isos[0].areas[0].tracks[0].sidecar_mtime_ft >= tree.isos[0].mtime_ft);
+        CHECK(tree.isos[0].areas[0].tracks[0].sidecar_mtime_ft > 0);
+        CHECK(sidecars.Presence(lead) == sacdmmvfs::SidecarPresence::Absent);
+        CHECK(sidecars.Presence(next) == sacdmmvfs::SidecarPresence::Present);
+    }
+
+    const std::uint8_t saved[] = {1, 2, 3, 4};
+    sidecars.WriteId3Atomic(lead, saved);
+    SetTextRevision(database, "2");
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+    }
+    CHECK(sidecars.Presence(lead) == sacdmmvfs::SidecarPresence::Present);
+    CHECK(sidecars.ReadId3(lead) == std::vector<std::uint8_t>(saved, saved + sizeof(saved)));
+}
+
+bool ContainsUtf16Le(const std::vector<std::uint8_t>& bytes, std::wstring_view text) {
+    std::vector<std::uint8_t> needle;
+    needle.reserve(text.size() * 2);
+    for (wchar_t unit : text) {
+        const auto code = static_cast<std::uint16_t>(unit);
+        needle.push_back(static_cast<std::uint8_t>(code & 0xFF));
+        needle.push_back(static_cast<std::uint8_t>(code >> 8));
+    }
+    return std::search(bytes.begin(), bytes.end(), needle.begin(), needle.end()) != bytes.end();
+}
+
+TEST_CASE("a multichannel track 1 sidecar gains a missing title and keeps its other frames", "[catalog]") {
+    TempDir temp{MakeTempDir(L"sacd-mmvfs-title-")};
+    const std::wstring iso_path = temp.path + L"\\album.iso";
+    WriteFileBytes(iso_path, MatrixTextIso());
+    const std::wstring database = temp.path + L"\\catalog.db";
+
+    sacdmmvfs::ServiceConfig config;
+    config.area_mode = sacdmmvfs::AreaMode::Both;
+    config.mch_album_suffix = "[5.1]";
+    config.data_dir = temp.path;
+    config.iso_roots = {temp.path};
+
+    std::string prefix;
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        prefix = tree.isos[0].iso_sha256_prefix;
+    }
+
+    sacdmmvfs::SidecarStore sidecars(temp.path);
+    const sacdmmvfs::TrackSidecarRef lead{prefix, sacdmmvfs::AreaType::Multichannel, 1};
+    sacdmmvfs::Id3Fields kept;
+    kept.artist = "Kept";
+    kept.album = "Kept Album";
+    std::vector<std::uint8_t> partial = sacdmmvfs::SynthesizeId3v23(kept);
+    const std::uint8_t popm[] = {'P', 'O', 'P', 'M', 0, 0, 0, 4, 0, 0, 'a', '@', 0, 200};
+    partial.insert(partial.end(), popm, popm + sizeof(popm));
+    sacdmmvfs::EncodeSynchsafe32(static_cast<std::uint32_t>(partial.size() - 10), partial.data() + 6);
+    sidecars.WriteId3Atomic(lead, partial);
+    SetTextRevision(database, "3");
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+    }
+    const std::vector<std::uint8_t> filled = sidecars.ReadId3(lead);
+    CHECK(ContainsUtf16Le(filled, L"Opening"));
+    CHECK(ContainsUtf16Le(filled, L"Kept"));
+    CHECK(ContainsUtf16Le(filled, L"Kept Album"));
+    CHECK(std::search(filled.begin(), filled.end(), popm, popm + 4) != filled.end());
+
+    sacdmmvfs::Id3Fields custom;
+    custom.title = "Custom";
+    custom.artist = "Kept";
+    const std::vector<std::uint8_t> titled = sacdmmvfs::SynthesizeId3v23(custom);
+    sidecars.WriteId3Atomic(lead, titled);
+    SetTextRevision(database, "3");
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+    }
+    const std::vector<std::uint8_t> stored = sidecars.ReadId3(lead);
+    CHECK(ContainsUtf16Le(stored, L"Custom"));
+    CHECK(ContainsUtf16Le(stored, L"Kept"));
+    CHECK_FALSE(ContainsUtf16Le(stored, L"Opening"));
+}
+
+TEST_CASE("an unreachable ISO root does not commit the text parser revision", "[catalog]") {
+    TempDir temp{MakeTempDir(L"sacd-mmvfs-offline-")};
+    const std::wstring iso_path = temp.path + L"\\album.iso";
+    WriteFileBytes(iso_path, MatrixTextIso());
+    const std::wstring database = temp.path + L"\\catalog.db";
+
+    sacdmmvfs::ServiceConfig config;
+    config.area_mode = sacdmmvfs::AreaMode::Both;
+    config.mch_album_suffix = "[5.1]";
+    config.data_dir = temp.path;
+    config.iso_roots = {temp.path};
+
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        tree.isos[0].areas[0].tracks[0].filename = L"01 - Track.dsf";
+        store.ReplaceIso(std::move(tree.isos[0]));
+    }
+    SetTextRevision(database, "2");
+    config.iso_roots = {temp.path + L"\\missing"};
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        CHECK(tree.isos[0].areas[0].tracks[0].filename == L"01 - Track.dsf");
+    }
+    config.iso_roots = {temp.path};
+    {
+        sacdmmvfs::CatalogStore store(database);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        CHECK(tree.isos[0].areas[0].tracks[0].filename == L"01 - Opening.dsf");
+    }
 }
 
 TEST_CASE("LoadVirtualTree hydrates 500 multi-area ISOs in under 200 ms", "[catalog]") {

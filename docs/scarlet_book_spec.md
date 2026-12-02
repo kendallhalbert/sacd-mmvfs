@@ -192,13 +192,20 @@ uint32_t start_frame  = (start[t].min * 60u + start[t].sec) * 75u + start[t].frm
 | `0xBFC` | `4` | `reserved` |
 | `0xC00` | `1020` | `genre_table_t track_genre[255]` (`4` B each) |
 
-### 6.4 Track Text (`SACDTTxt` — variable length, starts at `area_toc.track_text_offset`)
+### 6.4 Track Text (`SACDTTxt`)
+
+One area TOC normally contains a single `SACDTTxt` block. Its pointer table is channel-major, then track, and the text body begins at byte 4096. Pointer words live before that boundary. A zero pointer means that channel has no text for the track; later tracks are not shifted into the hole. The first real item is at byte 4096.
+
 | Offset | Size | Field |
 | :--- | :--- | :--- |
 | `0x000` | `8` | `id` (`"SACDTTxt"`) |
-| `0x008` | `2 × track_count` | `uint16_t track_text_position[track_count]` (`be16`, byte offset from `"SACDTTxt"`, `0` if none) |
+| `0x008` | `2 × channels × track_count` | `uint16_t text_position[channel][track]` (`be16`, byte offset from `"SACDTTxt"`, `0` if none). Index is `channel * track_count + track`. Words at offset `>= 4096` are not pointers. |
 
-At each non-zero `track_text_position[t]`, entries are tagged null-terminated strings encoded with `area_toc.languages[lang_idx].character_set`:
+`channels` is the number of locales in the area TOC. Prefer the first locale whose code is `en`. When that pointer is `0`, use the first non-zero pointer in channel order. Decode with that channel's `character_set`.
+
+An area that repeats the `SACDTTxt` signature once per language is the older per-sector form. Each sector has one pointer per track at byte `8 + track * 2`. Prefer the English sector, otherwise the first sector, and decode with that locale's `character_set`.
+
+At each non-zero pointer the entry is a 4-byte header followed by items. Byte 0 is the item count; bytes 1–3 are skipped. Each item is `type`, a `0x20` pad, then a null-terminated string. Extra `0x00` bytes after the string are skipped.
 
 | `track_type` | Meaning | Phonetic Variant |
 | :--- | :--- | :--- |
@@ -209,8 +216,6 @@ At each non-zero `track_text_position[t]`, entries are tagged null-terminated st
 | `0x05` | Arranger | `0x85` |
 | `0x06` | Message | `0x86` |
 | `0x07` | Extra Message | `0x87` |
-
-*(Implementation note: verify the leading 4-byte entry header / 2-byte `[type, 0x20]` item prefix framing in `SACDTTxt` against a real ISO or `libsacd`'s `scarletbook_read.c` during Sprint 1 unit testing so multi-item tracks terminate cleanly at the next track offset or `0x00` sentinel.)*
 
 ---
 

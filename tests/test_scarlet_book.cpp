@@ -133,6 +133,51 @@ std::vector<std::uint8_t> RichImage() {
     return image;
 }
 
+void PutTextItem(std::vector<std::uint8_t>& image, std::uint64_t offset, const char* text) {
+    Put8(image, offset, 1);
+    Put8(image, offset + 4, 0x01);
+    Put8(image, offset + 5, 0x20);
+    Place(image, offset + 6, text, std::strlen(text) + 1);
+}
+
+// One SACDTTxt block, two locales. Channel 1 has no text for track 1.
+// English track 1 text starts at byte 4096. Track 2 text stays on channel 1.
+std::vector<std::uint8_t> MatrixTextImage() {
+    std::vector<std::uint8_t> image;
+    const std::uint64_t master = Sector(510);
+    Place(image, master, "SACDMTOC", 8);
+    Put8(image, master + 0x008, 1);
+    Put8(image, master + 0x009, 20);
+    PutBe32(image, master + 0x040, 520);
+    PutBe16(image, master + 0x054, 5);
+
+    const std::uint64_t area = Sector(520);
+    Place(image, area, "MULCHTOC", 8);
+    Put8(image, area + 0x008, 1);
+    Put8(image, area + 0x009, 20);
+    PutBe16(image, area + 0x00A, 5);
+    Put8(image, area + 0x014, 0x04);
+    Put8(image, area + 0x020, 6);
+    Put8(image, area + 0x045, 2);
+    Place(image, area + 0x058, "ja", 2);
+    Put8(image, area + 0x05A, 2);
+    Place(image, area + 0x05C, "en", 2);
+    Put8(image, area + 0x05E, 2);
+
+    const std::uint64_t text = Sector(522);
+    Place(image, text, "SACDTTxt", 8);
+    PutBe16(image, text + 8, 0);
+    PutBe16(image, text + 10, 32);
+    PutBe16(image, text + 12, 4096);
+    PutBe16(image, text + 14, 0);
+    PutTextItem(image, text + 32, "Second");
+    PutTextItem(image, text + 4096, "Opening");
+    if (image.size() < 525u * 2048u) {
+        image.resize(525u * 2048u);
+    }
+    return image;
+}
+
 }  // namespace
 
 TEST_CASE("scarlet book parser reads master text, area tables, and english track text", "[scarlet]") {
@@ -200,6 +245,16 @@ TEST_CASE("scarlet book parser reads master text, area tables, and english track
     REQUIRE(from_file.stereo.has_value());
     CHECK(from_file.stereo->tracks[0].text.title == "Hello");
     CHECK(from_file.stereo->tracks[0].start_lsn == 1000);
+}
+
+TEST_CASE("multichannel track 1 uses the English text channel when channel 1 is empty", "[scarlet]") {
+    const auto image = MatrixTextImage();
+    sacdmmvfs::MemoryIso iso(image);
+    const sacdmmvfs::Disc disc = sacdmmvfs::ParseScarletBook(iso, L"C:\\disc.iso");
+    REQUIRE(disc.multichannel.has_value());
+    REQUIRE(disc.multichannel->tracks.size() == 2);
+    CHECK(disc.multichannel->tracks[0].text.title == "Opening");
+    CHECK(disc.multichannel->tracks[1].text.title == "Second");
 }
 
 TEST_CASE("sector size 2064 is detected from the subchannel offset", "[scarlet]") {
