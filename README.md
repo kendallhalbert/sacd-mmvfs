@@ -2,7 +2,7 @@
 
 A 64-bit Windows service that mounts SACD ISO images as a virtual drive of Sony DSF files. MediaMonkey plays the tracks and saves tags. The ISO files stay read-only.
 
-Version 0.1.0.
+Version 0.1.0. [Download sacd-mmvfs-setup.exe](https://github.com/kendallhalbert/sacd-mmvfs/releases/latest/download/sacd-mmvfs-setup.exe) for 64-bit Windows. The [0.1.0 release](https://github.com/kendallhalbert/sacd-mmvfs/releases/tag/v0.1.0) includes the WinFsp runtime.
 
 ## What you get
 
@@ -18,7 +18,7 @@ The setup publishes the stereo area of each disc. The multichannel area can be a
 
 ## Install
 
-Run `sacd-mmvfs-setup.exe` from an elevated session. The setup installs the WinFsp runtime when it is not already present, then installs the `sacd-mmvfs` service.
+Download [sacd-mmvfs-setup.exe](https://github.com/kendallhalbert/sacd-mmvfs/releases/latest/download/sacd-mmvfs-setup.exe) and run it from an elevated session. The setup installs the WinFsp runtime when it is not already present, then installs the `sacd-mmvfs` service.
 
 1. Enter the folders that contain the ISO files, separated by semicolons. For a network share, enter the UNC path (`\\server\share`).
 2. When a source is a network path, choose a Windows account or a NAS username and password. The password is not written to the configuration file or the setup log.
