@@ -1,0 +1,14 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Bundle</OutputType>
+    <OutputName>sacd-mmvfs-setup</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <SacdMsi Condition="'$(SacdMsi)' == ''">$(MSBuildThisFileDirectory)..\..\out\build\x64-release\installer\sacd-mmvfs.msi</SacdMsi>
+    <WinFspMsi Condition="'$(WinFspMsi)' == ''">$(SACD_WINFSP_MSI)</WinFspMsi>
+    <DefineConstants>SacdMsi=$(SacdMsi);WinFspMsi=$(WinFspMsi)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

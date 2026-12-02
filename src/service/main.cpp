@@ -1,4 +1,5 @@
 #include "core/config.hpp"
+#include "service/nas_connection.hpp"
 #include "vfs/tag_write_session.hpp"
 #include "vfs/winfsp_host.hpp"
 
@@ -21,6 +22,7 @@ namespace {
 
 struct App {
     std::unique_ptr<sacdmmvfs::WinFspHost> host;
+    sacdmmvfs::NasSession nas;
 };
 
 std::wstring ConfigArgument(ULONG argc, PWSTR* argv) {
@@ -70,6 +72,10 @@ NTSTATUS OnStart(FSP_SERVICE* service, ULONG argc, PWSTR* argv) {
         sacdmmvfs::ServiceConfig config = sacdmmvfs::DeserializeConfig(ReadUtf8File(path));
         sacdmmvfs::ValidateConfig(config);
         auto app = std::make_unique<App>();
+        const std::wstring nas_error = app->nas.ConnectFromSecret(config.iso_roots);
+        if (!nas_error.empty()) {
+            throw std::runtime_error("a network ISO folder could not be opened");
+        }
         app->host = std::make_unique<sacdmmvfs::WinFspHost>();
         app->host->Mount(config);
         service->UserContext = app.release();
@@ -85,6 +91,9 @@ NTSTATUS OnStop(FSP_SERVICE* service) {
     service->UserContext = nullptr;
     if (app && app->host) {
         app->host->Unmount();
+    }
+    if (app) {
+        app->nas.Disconnect();
     }
     return 0;
 }

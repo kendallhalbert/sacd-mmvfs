@@ -1,0 +1,10 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>sacd-mmvfs</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputType>Package</OutputType>
+    <SacdBin Condition="'$(SacdBin)' == ''">$(MSBuildThisFileDirectory)..\..\out\build\x64-release\</SacdBin>
+    <SacdCaDll Condition="'$(SacdCaDll)' == ''">$(SacdBin)sacd_mmvfs_ca.dll</SacdCaDll>
+    <DefineConstants>SacdBin=$(SacdBin);SacdCaDll=$(SacdCaDll)</DefineConstants>
+  </PropertyGroup>
+</Project>

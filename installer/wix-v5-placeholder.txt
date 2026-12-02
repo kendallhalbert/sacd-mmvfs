@@ -1,2 +1,0 @@
-WiX Toolset v5 installer project.
-The MSI, Burn bootstrapper, and custom actions are implemented in Sprint 5.

@@ -92,10 +92,11 @@ endif()
 add_executable(sacd-mmvfs
   src/service/main.cpp
   src/service/service_log.cpp
+  src/service/nas_connection.cpp
   src/vfs/winfsp_host.cpp
   src/vfs/iso_watcher.cpp
 )
-target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp delayimp)
+target_link_libraries(sacd-mmvfs PRIVATE sacd_core WinFsp::WinFsp delayimp mpr advapi32)
 target_link_options(sacd-mmvfs PRIVATE "/DELAYLOAD:winfsp-x64.dll")
 
 add_library(mm_qualify STATIC tests/mm_qualify/qualify.cpp)
@@ -120,6 +121,9 @@ if(BUILD_TESTING)
     tests/test_sidecar.cpp
     tests/test_tag_write_sm.cpp
     tests/test_mm_db_check.cpp
+    tests/test_installer.cpp
+    installer/ca/install_logic.cpp
+    src/service/nas_connection.cpp
   )
   target_link_libraries(sacd_tests
     PRIVATE
@@ -127,10 +131,23 @@ if(BUILD_TESTING)
       mm_qualify
       Catch2::Catch2WithMain
       nlohmann_json::nlohmann_json
+      mpr
+      advapi32
   )
+  target_include_directories(sacd_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/installer/ca")
   include(Catch)
   catch_discover_tests(sacd_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+add_library(sacd_mmvfs_ca SHARED
+  installer/ca/sacd_mmvfs_ca.cpp
+  installer/ca/install_logic.cpp
+  src/core/config.cpp
+  src/service/nas_connection.cpp
+)
+target_include_directories(sacd_mmvfs_ca PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/installer/ca")
+target_link_libraries(sacd_mmvfs_ca PRIVATE nlohmann_json::nlohmann_json bcrypt msi mpr advapi32)
+set_target_properties(sacd_mmvfs_ca PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF OUTPUT_NAME sacd_mmvfs_ca)
 
 add_executable(dsf_parity_check
   tests/tools/dsf_parity_check.cpp
@@ -153,3 +170,28 @@ foreach(sacd_runtime_target ${SACD_RUNTIME_TARGETS})
     COMMAND_EXPAND_LISTS
   )
 endforeach()
+
+set(SACD_WINFSP_MSI "" CACHE FILEPATH "Official WinFsp MSI embedded in sacd-mmvfs-setup.exe")
+if(NOT SACD_WINFSP_MSI AND DEFINED ENV{SACD_WINFSP_MSI})
+  set(SACD_WINFSP_MSI "$ENV{SACD_WINFSP_MSI}")
+endif()
+if(NOT SACD_WINFSP_MSI)
+  file(GLOB sacd_winfsp_candidates "$ENV{TEMP}/winfsp-*.msi" "$ENV{LOCALAPPDATA}/Temp/winfsp-*.msi")
+  if(sacd_winfsp_candidates)
+    list(SORT sacd_winfsp_candidates)
+    list(GET sacd_winfsp_candidates -1 SACD_WINFSP_MSI)
+  endif()
+endif()
+find_program(DOTNET_EXECUTABLE dotnet)
+if(DOTNET_EXECUTABLE AND SACD_WINFSP_MSI)
+  add_custom_target(sacd_installer ALL
+    COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_SOURCE_DIR}/installer/msi/sacd-mmvfs.wixproj" -c Release -p:InstallerPlatform=x64 "-p:SacdBin=${CMAKE_BINARY_DIR}/" "-p:SacdCaDll=$<TARGET_FILE:sacd_mmvfs_ca>" -o "${CMAKE_BINARY_DIR}/installer"
+    COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_SOURCE_DIR}/installer/bundle/sacd-mmvfs-setup.wixproj" -c Release -p:InstallerPlatform=x64 "-p:SacdMsi=${CMAKE_BINARY_DIR}/installer/sacd-mmvfs.msi" "-p:WinFspMsi=${SACD_WINFSP_MSI}" -o "${CMAKE_BINARY_DIR}/installer"
+    DEPENDS sacd-mmvfs sacd_mmvfs_ca
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Building sacd-mmvfs.msi and sacd-mmvfs-setup.exe"
+    VERBATIM
+  )
+else()
+  message(STATUS "sacd_installer was not added. Install the .NET SDK and set SACD_WINFSP_MSI to the official WinFsp MSI.")
+endif()

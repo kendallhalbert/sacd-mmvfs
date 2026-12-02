@@ -1,0 +1,32 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="0.1.0.0" UpgradeCode="4B7E1C90-2A55-4E63-9D18-6F0C8A2B71D4">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication LicenseFile="license.rtf" Theme="rtfLicense" />
+    </BootstrapperApplication>
+    <util:RegistrySearch
+      Id="WinFspSearch"
+      Variable="WinFspInstalled"
+      Root="HKLM"
+      Key="SOFTWARE\WOW6432Node\WinFsp"
+      Value="InstallDir"
+      Result="exists"
+      Bitness="always64" />
+    <Chain>
+      <MsiPackage
+        Id="WinFsp"
+        SourceFile="$(var.WinFspMsi)"
+        Compressed="yes"
+        Vital="yes"
+        bal:DisplayInternalUICondition="0"
+        InstallCondition="NOT WinFspInstalled" />
+      <MsiPackage
+        Id="Sacd"
+        SourceFile="$(var.SacdMsi)"
+        Compressed="yes"
+        Vital="yes"
+        bal:DisplayInternalUICondition="1" />
+    </Chain>
+  </Bundle>
+</Wix>

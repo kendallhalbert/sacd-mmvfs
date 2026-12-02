@@ -10,6 +10,10 @@ testdata/
 *.iso
 *.dsf
 
+# WiX build output
+installer/**/obj/
+installer/**/bin/
+
 # IDE and user-local CMake presets
 .vs/
 CMakeUserPresets.json
