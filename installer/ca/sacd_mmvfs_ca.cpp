@@ -8,11 +8,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winnetwk.h>
 #include <aclapi.h>
 #include <msi.h>
 #include <msiquery.h>
 #include <ntsecapi.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 
 #include <nlohmann/json.hpp>
 
@@ -51,8 +53,12 @@ UINT Fail(MSIHANDLE install, const std::wstring& message) {
     if (record != 0) {
         MsiRecordSetStringW(record, 0, L"[1]");
         MsiRecordSetStringW(record, 1, message.c_str());
-        MsiProcessMessage(install, INSTALLMESSAGE(INSTALLMESSAGE_ERROR | MB_OK | MB_ICONERROR), record);
+        MsiProcessMessage(install, INSTALLMESSAGE_INFO, record);
         MsiCloseHandle(record);
+    }
+    const bool executing = MsiGetMode(install, MSIRUNMODE_OPERATIONS) != FALSE || MsiGetMode(install, MSIRUNMODE_SCHEDULED) != FALSE;
+    if (!executing) {
+        MessageBoxW(nullptr, message.c_str(), L"sacd-mmvfs setup", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     }
     return ERROR_INSTALL_FAILURE;
 }
@@ -102,7 +108,117 @@ std::wstring MappedUnc(const wchar_t* drive) {
     return remote;
 }
 
-bool WindowsProbe(const std::wstring& user, const std::wstring& password, const std::vector<std::wstring>& unc_roots) {
+std::wstring SystemMessage(DWORD error) {
+    wchar_t* buffer = nullptr;
+    const DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    const DWORD count = FormatMessageW(flags, nullptr, error, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+    std::wstring text = count == 0 ? L"Windows error " + std::to_wstring(error) : std::wstring(buffer, count);
+    if (buffer != nullptr) {
+        LocalFree(buffer);
+    }
+    while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' ')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+bool LogonAccount(const std::wstring& account, const std::wstring& domain, const std::wstring& password, DWORD type, DWORD provider, HANDLE* token) {
+    return LogonUserW(account.c_str(), domain.empty() ? nullptr : domain.c_str(), password.c_str(), type, provider, token) != FALSE;
+}
+
+std::wstring UncShare(const std::wstring& path) {
+    if (path.size() < 5 || path[0] != L'\\' || path[1] != L'\\') {
+        return path;
+    }
+    const auto server_end = path.find(L'\\', 2);
+    if (server_end == std::wstring::npos) {
+        return path;
+    }
+    const auto share_end = path.find(L'\\', server_end + 1);
+    if (share_end == std::wstring::npos) {
+        return path;
+    }
+    return path.substr(0, share_end);
+}
+
+wchar_t UnusedDriveLetter() {
+    const DWORD used = GetLogicalDrives();
+    for (int index = 25; index >= 3; --index) {
+        if ((used & (1u << index)) == 0) {
+            return static_cast<wchar_t>(L'A' + index);
+        }
+    }
+    return L'\0';
+}
+
+struct TemporaryMapping {
+    wchar_t local[3] = {};
+    bool connected = false;
+
+    ~TemporaryMapping() {
+        if (connected) {
+            WNetCancelConnection2W(local, 0, TRUE);
+        }
+    }
+};
+
+std::wstring ReadShareFolder(const std::wstring& user, const std::wstring& password, const std::wstring& root) {
+    const wchar_t letter = UnusedDriveLetter();
+    if (letter == L'\0') {
+        return L"The Windows account could not read a network folder. No drive letter is free for the check.";
+    }
+    const std::wstring share = UncShare(root);
+    TemporaryMapping mapping;
+    mapping.local[0] = letter;
+    mapping.local[1] = L':';
+    NETRESOURCEW resource{};
+    resource.dwType = RESOURCETYPE_DISK;
+    resource.lpLocalName = mapping.local;
+    resource.lpRemoteName = const_cast<wchar_t*>(share.c_str());
+    const DWORD added = WNetAddConnection2W(&resource, password.c_str(), user.c_str(), CONNECT_TEMPORARY);
+    if (added == ERROR_SESSION_CREDENTIAL_CONFLICT) {
+        return L"Windows is already connected to this server as a different account. Disconnect that connection and try again.";
+    }
+    if (added != NO_ERROR) {
+        return L"The Windows account could not read a network folder. " + SystemMessage(added);
+    }
+    mapping.connected = true;
+
+    std::wstring tail;
+    if (root.size() > share.size()) {
+        tail = root.substr(share.size());
+        if (!tail.empty() && tail.front() == L'\\') {
+            tail.erase(tail.begin());
+        }
+    }
+    std::wstring probe = std::wstring(mapping.local) + L"\\";
+    if (!tail.empty()) {
+        probe += tail;
+        if (probe.back() != L'\\') {
+            probe.push_back(L'\\');
+        }
+    }
+    probe.push_back(L'*');
+    WIN32_FIND_DATAW found{};
+    const HANDLE search = FindFirstFileW(probe.c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) {
+        return L"The Windows account could not read a network folder. " + SystemMessage(GetLastError());
+    }
+    FindClose(search);
+    return {};
+}
+
+bool SessionListsFolder(const std::wstring& root) {
+    WIN32_FIND_DATAW found{};
+    const HANDLE search = FindFirstFileW((root + L"\\*").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    FindClose(search);
+    return true;
+}
+
+std::wstring LogonWindowsAccount(const std::wstring& user, const std::wstring& password) {
     std::wstring domain;
     std::wstring account = user;
     const auto slash = user.find_last_of(L"\\/");
@@ -111,36 +227,26 @@ bool WindowsProbe(const std::wstring& user, const std::wstring& password, const 
         account = user.substr(slash + 1);
     }
     HANDLE token = nullptr;
-    if (LogonUserW(
-            account.c_str(),
-            domain.empty() ? nullptr : domain.c_str(),
-            password.c_str(),
-            LOGON32_LOGON_NETWORK,
-            LOGON32_PROVIDER_DEFAULT,
-            &token) == FALSE) {
-        return false;
+    if (!LogonAccount(account, domain, password, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &token) &&
+        !LogonAccount(account, domain, password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &token)) {
+        return L"The Windows account was rejected. " + SystemMessage(GetLastError());
     }
-    if (unc_roots.empty()) {
-        CloseHandle(token);
-        return true;
-    }
-    if (ImpersonateLoggedOnUser(token) == FALSE) {
-        CloseHandle(token);
-        return false;
-    }
-    bool opened = true;
-    for (const std::wstring& root : unc_roots) {
-        WIN32_FIND_DATAW found{};
-        const HANDLE search = FindFirstFileW((root + L"\\*").c_str(), &found);
-        if (search == INVALID_HANDLE_VALUE) {
-            opened = false;
-            break;
-        }
-        FindClose(search);
-    }
-    RevertToSelf();
     CloseHandle(token);
-    return opened;
+    return {};
+}
+
+std::wstring WindowsProbe(const std::wstring& user, const std::wstring& password, const std::vector<std::wstring>& unc_roots) {
+    const std::wstring logon = LogonWindowsAccount(user, password);
+    if (!logon.empty()) {
+        return logon;
+    }
+    for (const std::wstring& root : unc_roots) {
+        const std::wstring failure = ReadShareFolder(user, password, root);
+        if (!failure.empty()) {
+            return failure;
+        }
+    }
+    return {};
 }
 
 bool IsNtfs(const wchar_t* volume_root) {
@@ -317,6 +423,15 @@ std::wstring JsonText(const nlohmann::json& object, const char* key) {
 
 }  // namespace
 
+UINT RunUiValidation(MSIHANDLE install, UINT (*action)(MSIHANDLE)) {
+    SetProperty(install, L"UI_ERROR", L"");
+    if (action(install) == ERROR_SUCCESS) {
+        return ERROR_SUCCESS;
+    }
+    SetProperty(install, L"UI_ERROR", L"1");
+    return ERROR_SUCCESS;
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall ValidateIsoRoots(MSIHANDLE install) {
     try {
         const sacdmmvfs::IsoRootReport report = sacdmmvfs::ValidateIsoRootList(GetProperty(install, L"ISO_ROOTS"), &DriveTypeOf, &MappedUnc);
@@ -338,6 +453,10 @@ extern "C" __declspec(dllexport) UINT __stdcall ValidateIsoRoots(MSIHANDLE insta
     }
 }
 
+extern "C" __declspec(dllexport) UINT __stdcall ValidateIsoRootsUi(MSIHANDLE install) {
+    return RunUiValidation(install, ValidateIsoRoots);
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall ValidateServiceCredentials(MSIHANDLE install) {
     try {
         const sacdmmvfs::IsoRootReport roots = sacdmmvfs::ValidateIsoRootList(GetProperty(install, L"ISO_ROOTS"), &DriveTypeOf, &MappedUnc);
@@ -353,7 +472,21 @@ extern "C" __declspec(dllexport) UINT __stdcall ValidateServiceCredentials(MSIHA
             return Fail(install, choice);
         }
         if (windows) {
-            const std::wstring access = sacdmmvfs::ValidateWindowsAccess(user, password, roots.roots, &WindowsProbe);
+            bool any_unc = false;
+            bool listed = true;
+            for (const std::wstring& root : roots.roots) {
+                if (root.size() < 2 || root[0] != L'\\' || root[1] != L'\\') {
+                    continue;
+                }
+                any_unc = true;
+                if (!SessionListsFolder(root)) {
+                    listed = false;
+                    break;
+                }
+            }
+            const std::wstring access = any_unc && listed
+                ? LogonWindowsAccount(user, password)
+                : sacdmmvfs::ValidateWindowsAccess(user, password, roots.roots, &WindowsProbe);
             if (!access.empty()) {
                 return Fail(install, access);
             }
@@ -362,6 +495,10 @@ extern "C" __declspec(dllexport) UINT __stdcall ValidateServiceCredentials(MSIHA
     } catch (const std::exception&) {
         return Fail(install, L"The sign-in could not be checked.");
     }
+}
+
+extern "C" __declspec(dllexport) UINT __stdcall ValidateServiceCredentialsUi(MSIHANDLE install) {
+    return RunUiValidation(install, ValidateServiceCredentials);
 }
 
 extern "C" __declspec(dllexport) UINT __stdcall ValidateMountPoint(MSIHANDLE install) {
@@ -379,6 +516,10 @@ extern "C" __declspec(dllexport) UINT __stdcall ValidateMountPoint(MSIHANDLE ins
     } catch (const std::exception&) {
         return Fail(install, L"The mount point could not be checked.");
     }
+}
+
+extern "C" __declspec(dllexport) UINT __stdcall ValidateMountPointUi(MSIHANDLE install) {
+    return RunUiValidation(install, ValidateMountPoint);
 }
 
 extern "C" __declspec(dllexport) UINT __stdcall EnsureVolumeIdentity(MSIHANDLE install) {
@@ -550,6 +691,179 @@ extern "C" __declspec(dllexport) UINT __stdcall ConfigureServiceAccount(MSIHANDL
     }
 }
 
+void LogInfo(MSIHANDLE install, const wchar_t* message) {
+    const MSIHANDLE record = MsiCreateRecord(1);
+    if (record == 0) {
+        return;
+    }
+    MsiRecordSetStringW(record, 0, L"[1]");
+    MsiRecordSetStringW(record, 1, message);
+    MsiProcessMessage(install, INSTALLMESSAGE_INFO, record);
+    MsiCloseHandle(record);
+}
+
+bool BinaryReplaceable(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    if ((attributes & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(path.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY);
+    }
+    const HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    CloseHandle(file);
+    return true;
+}
+
+void SetServiceStart(DWORD start_type) {
+    const SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (manager == nullptr) {
+        return;
+    }
+    const SC_HANDLE service = OpenServiceW(manager, L"sacd-mmvfs", SERVICE_CHANGE_CONFIG);
+    if (service != nullptr) {
+        ChangeServiceConfigW(
+            service, SERVICE_NO_CHANGE, start_type, SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+}
+
+bool MoveRunningBinaryAside(const std::wstring& path) {
+    const std::wstring aside = path + L".previous";
+    DeleteFileW(aside.c_str());
+    if (MoveFileW(path.c_str(), aside.c_str()) == FALSE) {
+        return false;
+    }
+    if (DeleteFileW(aside.c_str()) == FALSE) {
+        MoveFileExW(aside.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+    return true;
+}
+
+void RequestServiceStop(bool* marked_for_deletion) {
+    *marked_for_deletion = false;
+    const SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (manager == nullptr) {
+        return;
+    }
+    const SC_HANDLE service = OpenServiceW(manager, L"sacd-mmvfs", SERVICE_STOP | SERVICE_QUERY_STATUS);
+    if (service == nullptr) {
+        CloseServiceHandle(manager);
+        return;
+    }
+    SERVICE_STATUS status{};
+    if (ControlService(service, SERVICE_CONTROL_STOP, &status) == FALSE) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_SERVICE_MARKED_FOR_DELETE) {
+            *marked_for_deletion = true;
+            CloseServiceHandle(service);
+            CloseServiceHandle(manager);
+            return;
+        }
+        if (error == ERROR_SERVICE_NOT_ACTIVE) {
+            CloseServiceHandle(service);
+            CloseServiceHandle(manager);
+            return;
+        }
+    }
+    const DWORD started = GetTickCount();
+    while (GetTickCount() - started < 15000) {
+        if (QueryServiceStatus(service, &status) == FALSE || status.dwCurrentState == SERVICE_STOPPED) {
+            break;
+        }
+        Sleep(200);
+    }
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+}
+
+bool ServiceIsRegistered() {
+    const SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (manager == nullptr) {
+        return true;
+    }
+    const SC_HANDLE service = OpenServiceW(manager, L"sacd-mmvfs", SERVICE_QUERY_STATUS);
+    const DWORD error = service == nullptr ? GetLastError() : ERROR_SUCCESS;
+    if (service != nullptr) {
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+    return error != ERROR_SERVICE_DOES_NOT_EXIST;
+}
+
+void EndServiceProcesses() {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry) != FALSE) {
+        do {
+            if (_wcsicmp(entry.szExeFile, L"sacd-mmvfs.exe") != 0) {
+                continue;
+            }
+            const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, entry.th32ProcessID);
+            if (process == nullptr) {
+                continue;
+            }
+            TerminateProcess(process, 1);
+            WaitForSingleObject(process, 5000);
+            CloseHandle(process);
+        } while (Process32NextW(snapshot, &entry) != FALSE);
+    }
+    CloseHandle(snapshot);
+}
+
+extern "C" __declspec(dllexport) UINT __stdcall ReleaseServiceBinary(MSIHANDLE install) {
+    const std::wstring path = GetProperty(install, L"CustomActionData");
+    if (path.empty()) {
+        return Fail(install, L"The service program path is missing.");
+    }
+    LogInfo(install, L"Stopping sacd-mmvfs so its program file can be replaced.");
+    SetServiceStart(SERVICE_DISABLED);
+    bool marked_for_deletion = false;
+    RequestServiceStop(&marked_for_deletion);
+    if (marked_for_deletion) {
+        LogInfo(install, L"The sacd-mmvfs service is marked for deletion. Ending the process so Windows can remove it.");
+        EndServiceProcesses();
+    } else if (!BinaryReplaceable(path)) {
+        LogInfo(install, L"sacd-mmvfs.exe is still in use. Ending the process.");
+        EndServiceProcesses();
+    }
+    const DWORD started = GetTickCount();
+    while (!BinaryReplaceable(path) && GetTickCount() - started < 10000) {
+        Sleep(200);
+    }
+    DWORD move_error = ERROR_SUCCESS;
+    if (!BinaryReplaceable(path)) {
+        LogInfo(install, L"sacd-mmvfs.exe is still running. Moving it aside so the new copy can be installed.");
+        if (!MoveRunningBinaryAside(path)) {
+            move_error = GetLastError();
+        }
+    }
+    if (!BinaryReplaceable(path)) {
+        SetServiceStart(SERVICE_AUTO_START);
+        return Fail(install, L"sacd-mmvfs.exe is still in use. " + SystemMessage(move_error));
+    }
+    if (marked_for_deletion) {
+        const DWORD wait_started = GetTickCount();
+        while (ServiceIsRegistered() && GetTickCount() - wait_started < 30000) {
+            Sleep(200);
+        }
+        if (ServiceIsRegistered()) {
+            return Fail(install, L"The sacd-mmvfs service is marked for deletion. Close Services, then run setup again.");
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall VerifyMountReadiness(MSIHANDLE install) {
     try {
         const nlohmann::json payload = CommitPayload(install);
@@ -559,12 +873,18 @@ extern "C" __declspec(dllexport) UINT __stdcall VerifyMountReadiness(MSIHANDLE i
         }
         const auto expected = static_cast<DWORD>(std::stoul(payload.value("volume_serial", "0")));
         const DWORD started = GetTickCount();
-        while (GetTickCount() - started < 5000) {
-            DWORD serial = 0;
-            if (GetVolumeInformationW(mount.c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0) != FALSE && serial == expected) {
+        BOOL present = FALSE;
+        DWORD serial = 0;
+        while (GetTickCount() - started < 90000) {
+            serial = 0;
+            present = GetVolumeInformationW(mount.c_str(), nullptr, 0, &serial, nullptr, nullptr, nullptr, 0);
+            if (present != FALSE && serial == expected) {
                 return ERROR_SUCCESS;
             }
-            Sleep(200);
+            Sleep(500);
+        }
+        if (present == FALSE) {
+            return Fail(install, L"The virtual drive did not appear.");
         }
         return Fail(install, L"The virtual drive did not mount with the expected volume serial.");
     } catch (const std::exception&) {

@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="0.1.0.0" UpgradeCode="8F3C2A1E-6B47-4D5A-9C18-2E7B4F0A6D31" Scope="perMachine" Compressed="yes">
+  <Package Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="1.0.0.0" UpgradeCode="8F3C2A1E-6B47-4D5A-9C18-2E7B4F0A6D31" Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of sacd-mmvfs is already installed." Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
@@ -14,20 +14,27 @@
     <Property Id="VOLUME_SERIAL" Secure="yes" />
     <Property Id="VOLUME_CREATED" Secure="yes" />
     <Property Id="DELETE_DATA_ON_UNINSTALL" Value="0" Secure="yes" />
-    <Property Id="SHOW_CREDENTIALS" Value="0" />
+    <Property Id="SHOW_CREDENTIALS" Secure="yes" />
     <Property Id="HAS_UNC_SOURCES" Secure="yes" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <Property Id="ErrorDialog" Value="ErrorDlg" />
     <Property Id="DefaultUIFont" Value="Tahoma8" />
 
+    <Binary Id="ErrorIcon" SourceFile="error.ico" />
     <Binary Id="SacdCa" SourceFile="$(var.SacdCaDll)" />
     <CustomAction Id="ValidateIsoRoots" BinaryRef="SacdCa" DllEntry="ValidateIsoRoots" Execute="immediate" Return="check" />
+    <CustomAction Id="ValidateIsoRootsUi" BinaryRef="SacdCa" DllEntry="ValidateIsoRootsUi" Execute="immediate" Return="check" />
     <CustomAction Id="ValidateServiceCredentials" BinaryRef="SacdCa" DllEntry="ValidateServiceCredentials" Execute="immediate" Return="check" />
+    <CustomAction Id="ValidateServiceCredentialsUi" BinaryRef="SacdCa" DllEntry="ValidateServiceCredentialsUi" Execute="immediate" Return="check" />
     <CustomAction Id="ValidateMountPoint" BinaryRef="SacdCa" DllEntry="ValidateMountPoint" Execute="immediate" Return="check" />
+    <CustomAction Id="ValidateMountPointUi" BinaryRef="SacdCa" DllEntry="ValidateMountPointUi" Execute="immediate" Return="check" />
     <CustomAction Id="EnsureVolumeIdentity" BinaryRef="SacdCa" DllEntry="EnsureVolumeIdentity" Execute="immediate" Return="check" />
     <CustomAction Id="PrepareCommit" BinaryRef="SacdCa" DllEntry="PrepareCommit" Execute="immediate" Return="check" />
     <CustomAction Id="WriteConfigAndAcls" BinaryRef="SacdCa" DllEntry="WriteConfigAndAcls" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <CustomAction Id="ConfigureServiceAccount" BinaryRef="SacdCa" DllEntry="ConfigureServiceAccount" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="ReleaseServiceBinary" BinaryRef="SacdCa" DllEntry="ReleaseServiceBinary" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="VerifyMountReadiness" BinaryRef="SacdCa" DllEntry="VerifyMountReadiness" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <SetProperty Id="ReleaseServiceBinary" Value="[ProgramFiles64Folder]sacd-mmvfs\sacd-mmvfs.exe" Before="ReleaseServiceBinary" Sequence="execute" />
     <CustomAction Id="DeleteDataOnUninstall" BinaryRef="SacdCa" DllEntry="DeleteDataOnUninstall" Execute="deferred" Impersonate="no" Return="ignore" HideTarget="yes" />
     <SetProperty Id="DeleteDataOnUninstall" Value="[DELETE_DATA_ON_UNINSTALL]" Before="DeleteDataOnUninstall" Sequence="execute" Condition="REMOVE~=&quot;ALL&quot;" />
 
@@ -50,6 +57,7 @@
       <Custom Action="ValidateMountPoint" Before="EnsureVolumeIdentity" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="EnsureVolumeIdentity" Before="PrepareCommit" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="PrepareCommit" Before="InstallInitialize" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="ReleaseServiceBinary" Before="StopServices" />
       <Custom Action="WriteConfigAndAcls" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="ConfigureServiceAccount" Before="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="VerifyMountReadiness" After="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
@@ -94,10 +102,12 @@
           <Publish Event="NewDialog" Value="PrerequisiteDlg" />
         </Control>
         <Control Id="Next" Type="PushButton" X="230" Y="243" Width="56" Height="17" Default="yes" Text="Next">
-          <Publish Event="DoAction" Value="ValidateIsoRoots" />
-          <Publish Event="NewDialog" Value="CredentialsWindowsDlg" Condition="(HAS_UNC_SOURCES=1 OR SHOW_CREDENTIALS=1) AND CREDENTIAL_KIND=&quot;Windows&quot;" />
-          <Publish Event="NewDialog" Value="CredentialsNasDlg" Condition="(HAS_UNC_SOURCES=1 OR SHOW_CREDENTIALS=1) AND CREDENTIAL_KIND=&quot;Nas&quot;" />
-          <Publish Event="NewDialog" Value="MountPointDlg" Condition="HAS_UNC_SOURCES&lt;&gt;1 AND SHOW_CREDENTIALS&lt;&gt;1" />
+          <Publish Event="DoAction" Value="ValidateIsoRootsUi" />
+          <Publish Property="CREDENTIAL_KIND" Value="Keep" Condition="SHOW_CREDENTIALS&lt;&gt;1" />
+          <Publish Property="CREDENTIAL_KIND" Value="Nas" Condition="SHOW_CREDENTIALS=1 AND CREDENTIAL_KIND&lt;&gt;&quot;Windows&quot;" />
+          <Publish Event="NewDialog" Value="CredentialsWindowsDlg" Condition="UI_ERROR&lt;&gt;1 AND SHOW_CREDENTIALS=1 AND CREDENTIAL_KIND=&quot;Windows&quot;" />
+          <Publish Event="NewDialog" Value="CredentialsNasDlg" Condition="UI_ERROR&lt;&gt;1 AND SHOW_CREDENTIALS=1 AND CREDENTIAL_KIND=&quot;Nas&quot;" />
+          <Publish Event="NewDialog" Value="MountPointDlg" Condition="UI_ERROR&lt;&gt;1 AND SHOW_CREDENTIALS&lt;&gt;1" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="294" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit" />
@@ -121,8 +131,8 @@
           <Publish Event="NewDialog" Value="IsoSourcesDlg" />
         </Control>
         <Control Id="Next" Type="PushButton" X="230" Y="243" Width="56" Height="17" Default="yes" Text="Next">
-          <Publish Event="DoAction" Value="ValidateServiceCredentials" />
-          <Publish Event="NewDialog" Value="MountPointDlg" />
+          <Publish Event="DoAction" Value="ValidateServiceCredentialsUi" />
+          <Publish Event="NewDialog" Value="MountPointDlg" Condition="UI_ERROR&lt;&gt;1" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="294" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit" />
@@ -142,8 +152,8 @@
           <Publish Event="NewDialog" Value="IsoSourcesDlg" />
         </Control>
         <Control Id="Next" Type="PushButton" X="230" Y="243" Width="56" Height="17" Default="yes" Text="Next">
-          <Publish Event="DoAction" Value="ValidateServiceCredentials" />
-          <Publish Event="NewDialog" Value="MountPointDlg" />
+          <Publish Event="DoAction" Value="ValidateServiceCredentialsUi" />
+          <Publish Event="NewDialog" Value="MountPointDlg" Condition="UI_ERROR&lt;&gt;1" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="294" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit" />
@@ -154,13 +164,13 @@
         <Control Id="Help" Type="Text" X="20" Y="15" Width="330" Height="36" Text="Drive letter for the virtual volume, such as S:, or an empty folder on an NTFS volume. MediaMonkey adds this path to the library." />
         <Control Id="Mount" Type="Edit" X="20" Y="60" Width="200" Height="18" Property="MOUNT_POINT" />
         <Control Id="Back" Type="PushButton" X="166" Y="243" Width="56" Height="17" Text="Back">
-          <Publish Event="NewDialog" Value="CredentialsWindowsDlg" Condition="(HAS_UNC_SOURCES=1 OR SHOW_CREDENTIALS=1) AND CREDENTIAL_KIND=&quot;Windows&quot;" />
-          <Publish Event="NewDialog" Value="CredentialsNasDlg" Condition="(HAS_UNC_SOURCES=1 OR SHOW_CREDENTIALS=1) AND CREDENTIAL_KIND=&quot;Nas&quot;" />
-          <Publish Event="NewDialog" Value="IsoSourcesDlg" Condition="HAS_UNC_SOURCES&lt;&gt;1 AND SHOW_CREDENTIALS&lt;&gt;1" />
+          <Publish Event="NewDialog" Value="CredentialsWindowsDlg" Condition="SHOW_CREDENTIALS=1 AND CREDENTIAL_KIND=&quot;Windows&quot;" />
+          <Publish Event="NewDialog" Value="CredentialsNasDlg" Condition="SHOW_CREDENTIALS=1 AND CREDENTIAL_KIND=&quot;Nas&quot;" />
+          <Publish Event="NewDialog" Value="IsoSourcesDlg" Condition="SHOW_CREDENTIALS&lt;&gt;1" />
         </Control>
         <Control Id="Next" Type="PushButton" X="230" Y="243" Width="56" Height="17" Default="yes" Text="Next">
-          <Publish Event="DoAction" Value="ValidateMountPoint" />
-          <Publish Event="NewDialog" Value="PolicyDlg" />
+          <Publish Event="DoAction" Value="ValidateMountPointUi" />
+          <Publish Event="NewDialog" Value="PolicyDlg" Condition="UI_ERROR&lt;&gt;1" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="294" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit" />
@@ -265,6 +275,7 @@
       </Dialog>
 
       <Dialog Id="ErrorDlg" Width="270" Height="105" Title="sacd-mmvfs" ErrorDialog="yes">
+        <Control Id="ErrorIcon" Type="Icon" X="15" Y="15" Width="24" Height="24" FixedSize="yes" IconSize="32" Text="ErrorIcon" />
         <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="205" Height="60" TabSkip="no" Text="Information text" />
         <Control Id="Y" Type="PushButton" X="100" Y="80" Width="56" Height="17" TabSkip="yes" Text="Yes">
           <Publish Event="EndDialog" Value="ErrorYes" />

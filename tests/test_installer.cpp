@@ -40,13 +40,17 @@ TEST_CASE("ISO roots accept a local folder and a UNC folder", "[installer]") {
 
 TEST_CASE("NAS credentials require a username, a password, and UNC folders", "[installer]") {
     CHECK(sacdmmvfs::ValidateCredentialChoice(L"", L"", L"", {L"C:\\SACD"}).empty());
-    CHECK(sacdmmvfs::ValidateCredentialChoice(L"", L"", L"", {L"\\\\nas\\sacd"}).find(L"Windows account") != std::wstring::npos);
+    CHECK(sacdmmvfs::ValidateCredentialChoice(L"", L"", L"", {L"\\\\nas\\sacd"}).empty());
+    CHECK(sacdmmvfs::ValidateCredentialChoice(L"Keep", L"", L"", {L"\\\\nas\\sacd"}).empty());
     CHECK(sacdmmvfs::ValidateCredentialChoice(L"Nas", L"nasuser", L"", {L"\\\\nas\\sacd"}).find(L"NAS") != std::wstring::npos);
     CHECK(sacdmmvfs::ValidateCredentialChoice(L"Nas", L"nasuser", L"secret", {L"C:\\SACD"}).find(L"UNC") != std::wstring::npos);
     CHECK(sacdmmvfs::ValidateCredentialChoice(L"Nas", L"nasuser", L"secret", {L"\\\\nas\\sacd"}).empty());
     CHECK(sacdmmvfs::ValidateWindowsAccess(L"DOMAIN\\user", L"secret", {L"\\\\nas\\sacd"}, [](const std::wstring&, const std::wstring&, const std::vector<std::wstring>&) {
-              return false;
+              return std::wstring(L"The Windows account could not read a network folder.");
           }).find(L"could not read") != std::wstring::npos);
+    CHECK(sacdmmvfs::ValidateWindowsAccess(L"DOMAIN\\user", L"secret", {L"\\\\nas\\sacd"}, [](const std::wstring&, const std::wstring&, const std::vector<std::wstring>&) {
+              return std::wstring();
+          }).empty());
 }
 
 TEST_CASE("a mount letter in use is rejected and an empty NTFS folder is accepted", "[installer]") {

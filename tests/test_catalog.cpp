@@ -268,6 +268,64 @@ TEST_CASE("duplicate album folders gain a stable hash suffix", "[catalog]") {
     CHECK(first->areas[0].tracks[0].filename == L"01 - HelloWorld.dsf");
 }
 
+TEST_CASE("a stored ISO path that differs only by case does not rename the album folder", "[catalog]") {
+    TempDir temp{MakeTempDir(L"sacd-mmvfs-case-")};
+    const std::wstring iso_path = temp.path + L"\\album.iso";
+    WriteFileBytes(iso_path, StereoIso());
+
+    sacdmmvfs::ServiceConfig config;
+    config.area_mode = sacdmmvfs::AreaMode::StereoOnly;
+    config.data_dir = temp.path;
+    config.iso_roots = {temp.path};
+    const std::wstring db_path = temp.path + L"\\catalog.db";
+    {
+        sacdmmvfs::CatalogStore store(db_path);
+        store.SyncIsoRoots(config.iso_roots, config);
+        const sacdmmvfs::VirtualTree tree = store.LoadVirtualTree();
+        REQUIRE(tree.isos.size() == 1);
+        REQUIRE(tree.isos[0].album_folder_name == L"album");
+    }
+
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open16(db_path.c_str(), &db) == SQLITE_OK);
+    sqlite3_stmt* read = nullptr;
+    REQUIRE(sqlite3_prepare_v2(db, "SELECT source_path FROM isos", -1, &read, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(read) == SQLITE_ROW);
+    const auto* stored_text = static_cast<const wchar_t*>(sqlite3_column_text16(read, 0));
+    REQUIRE(stored_text != nullptr);
+    std::wstring flipped(stored_text);
+    sqlite3_finalize(read);
+    bool changed = false;
+    for (wchar_t& ch : flipped) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            changed = true;
+        } else if (ch >= L'a' && ch <= L'z') {
+            ch = static_cast<wchar_t>(ch - L'a' + L'A');
+            changed = true;
+        }
+    }
+    REQUIRE(changed);
+    sqlite3_stmt* update = nullptr;
+    REQUIRE(sqlite3_prepare_v2(db, "UPDATE isos SET source_path = ?", -1, &update, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_bind_text16(update, 1, flipped.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+    REQUIRE(sqlite3_step(update) == SQLITE_DONE);
+    sqlite3_finalize(update);
+    sqlite3_close(db);
+
+    sacdmmvfs::CatalogStore store(db_path);
+    const sacdmmvfs::IsoSyncDiff first = store.SyncIsoRoots(config.iso_roots, config);
+    CHECK(first.added.empty());
+    CHECK(first.removed.empty());
+    REQUIRE(store.LoadVirtualTree().isos.size() == 1);
+    CHECK(store.LoadVirtualTree().isos[0].album_folder_name == L"album");
+    const sacdmmvfs::IsoSyncDiff second = store.SyncIsoRoots(config.iso_roots, config);
+    CHECK(second.added.empty());
+    CHECK(second.removed.empty());
+    REQUIRE(store.LoadVirtualTree().isos.size() == 1);
+    CHECK(store.LoadVirtualTree().isos[0].album_folder_name == L"album");
+}
+
 TEST_CASE("catalog sync reparses only changed ISOs", "[catalog]") {
     TempDir temp{MakeTempDir(L"sacd-mmvfs-sync-")};
     const std::wstring iso_path = temp.path + L"\\album.iso";

@@ -525,7 +525,8 @@ const char* kTreeSql =
     "LEFT JOIN tracks t ON t.area_id = a.id ";
 
 bool FolderTaken(sqlite3* db, const std::wstring& folder, const std::wstring& source_path) {
-    Statement statement(db, "SELECT 1 FROM isos WHERE album_folder_name = ?2 COLLATE NOCASE AND source_path != ?1");
+    Statement statement(
+        db, "SELECT 1 FROM isos WHERE album_folder_name = ?2 COLLATE NOCASE AND source_path != ?1 COLLATE NOCASE");
     BindWide(statement.raw, 1, source_path);
     BindWide(statement.raw, 2, folder);
     const int rc = sqlite3_step(statement.raw);

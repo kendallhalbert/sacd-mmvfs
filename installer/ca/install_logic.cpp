@@ -178,22 +178,16 @@ std::wstring ValidateCredentialChoice(
     std::wstring_view user,
     std::wstring_view password,
     const std::vector<std::wstring>& roots) {
-    bool any_unc = false;
     bool any_local = false;
     for (const std::wstring& root : roots) {
-        if (IsUnc(root)) {
-            any_unc = true;
-        } else {
+        if (!IsUnc(root)) {
             any_local = true;
         }
     }
     const bool windows = EqualsKind(kind, L"Windows");
     const bool nas = EqualsKind(kind, L"Nas");
-    if (!any_unc && !windows && !nas) {
+    if (!windows && !nas) {
         return {};
-    }
-    if (any_unc && !windows && !nas) {
-        return L"A network folder needs a Windows account or a NAS username and password.";
     }
     if (Trim(user).empty() || password.empty()) {
         return windows ? L"Enter the Windows account name and password." : L"Enter the NAS username and password.";
@@ -215,10 +209,10 @@ std::wstring ValidateWindowsAccess(
             unc.push_back(root);
         }
     }
-    if (!probe || !probe(user, password, unc)) {
-        return unc.empty() ? L"The Windows account was rejected." : L"The Windows account could not read a network folder.";
+    if (!probe) {
+        return L"The Windows account was rejected.";
     }
-    return {};
+    return probe(user, password, unc);
 }
 
 MountReport ValidateMountSelection(std::wstring_view path, DriveTypeQuery drive_type, const MountProbe& probe) {

@@ -94,6 +94,10 @@ struct IsoCache {
     std::shared_ptr<FileIso> file;
     std::uint32_t sector_size = kSacdLsnSize;
     std::uint32_t sector_offset = 0;
+    std::uint32_t stereo_track_start_lsn = 0;
+    std::uint32_t stereo_track_end_lsn = 0;
+    std::uint32_t multichannel_track_start_lsn = 0;
+    std::uint32_t multichannel_track_end_lsn = 0;
 };
 
 std::wstring LowerCopy(std::wstring value) {
@@ -405,6 +409,14 @@ void HostState::EnsureStream(OpenHandle& handle) {
             const Disc disc = ParseScarletBook(*cache->file, handle.node->iso_path);
             cache->sector_size = disc.sector_size;
             cache->sector_offset = disc.sector_offset;
+            if (disc.stereo) {
+                cache->stereo_track_start_lsn = disc.stereo->track_start_lsn;
+                cache->stereo_track_end_lsn = disc.stereo->track_end_lsn;
+            }
+            if (disc.multichannel) {
+                cache->multichannel_track_start_lsn = disc.multichannel->track_start_lsn;
+                cache->multichannel_track_end_lsn = disc.multichannel->track_end_lsn;
+            }
             iso_cache.emplace(handle.node->iso_path, cache);
         }
     }
@@ -415,6 +427,15 @@ void HostState::EnsureStream(OpenHandle& handle) {
     area.type = handle.node->area;
     area.channel_count = handle.node->channel_count;
     area.frame_format = handle.node->frame_format;
+    // The catalog does not store the area audio range. Without it the DST search
+    // starts 48 sectors before the track and can parse a non-audio sector.
+    if (area.type == AreaType::Stereo) {
+        area.track_start_lsn = cache->stereo_track_start_lsn;
+        area.track_end_lsn = cache->stereo_track_end_lsn;
+    } else {
+        area.track_start_lsn = cache->multichannel_track_start_lsn;
+        area.track_end_lsn = cache->multichannel_track_end_lsn;
+    }
     Track track;
     track.number = handle.node->track_num;
     track.start_lsn = handle.node->start_lsn;

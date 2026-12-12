@@ -149,6 +149,9 @@ target_include_directories(sacd_mmvfs_ca PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sr
 target_link_libraries(sacd_mmvfs_ca PRIVATE nlohmann_json::nlohmann_json bcrypt msi mpr advapi32)
 set_target_properties(sacd_mmvfs_ca PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF OUTPUT_NAME sacd_mmvfs_ca)
 
+add_executable(sacd_remove_service WIN32 installer/remove_service/remove_service.cpp)
+target_link_libraries(sacd_remove_service PRIVATE advapi32)
+
 add_executable(dsf_parity_check
   tests/tools/dsf_parity_check.cpp
 )
@@ -186,8 +189,8 @@ find_program(DOTNET_EXECUTABLE dotnet)
 if(DOTNET_EXECUTABLE AND SACD_WINFSP_MSI)
   add_custom_target(sacd_installer ALL
     COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_SOURCE_DIR}/installer/msi/sacd-mmvfs.wixproj" -c Release -p:InstallerPlatform=x64 "-p:SacdBin=${CMAKE_BINARY_DIR}/" "-p:SacdCaDll=$<TARGET_FILE:sacd_mmvfs_ca>" -o "${CMAKE_BINARY_DIR}/installer"
-    COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_SOURCE_DIR}/installer/bundle/sacd-mmvfs-setup.wixproj" -c Release -p:InstallerPlatform=x64 "-p:SacdMsi=${CMAKE_BINARY_DIR}/installer/sacd-mmvfs.msi" "-p:WinFspMsi=${SACD_WINFSP_MSI}" -o "${CMAKE_BINARY_DIR}/installer"
-    DEPENDS sacd-mmvfs sacd_mmvfs_ca
+    COMMAND "${DOTNET_EXECUTABLE}" build "${CMAKE_SOURCE_DIR}/installer/bundle/sacd-mmvfs-setup.wixproj" -c Release -p:InstallerPlatform=x64 "-p:SacdMsi=${CMAKE_BINARY_DIR}/installer/sacd-mmvfs.msi" "-p:WinFspMsi=${SACD_WINFSP_MSI}" "-p:RemoveServiceExe=$<TARGET_FILE:sacd_remove_service>" -o "${CMAKE_BINARY_DIR}/installer"
+    DEPENDS sacd-mmvfs sacd_mmvfs_ca sacd_remove_service
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building sacd-mmvfs.msi and sacd-mmvfs-setup.exe"
     VERBATIM

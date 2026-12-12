@@ -5,7 +5,8 @@
     <InstallerPlatform>x64</InstallerPlatform>
     <SacdMsi Condition="'$(SacdMsi)' == ''">$(MSBuildThisFileDirectory)..\..\out\build\x64-release\installer\sacd-mmvfs.msi</SacdMsi>
     <WinFspMsi Condition="'$(WinFspMsi)' == ''">$(SACD_WINFSP_MSI)</WinFspMsi>
-    <DefineConstants>SacdMsi=$(SacdMsi);WinFspMsi=$(WinFspMsi)</DefineConstants>
+    <RemoveServiceExe Condition="'$(RemoveServiceExe)' == ''">$(MSBuildThisFileDirectory)..\..\out\build\x64-release\sacd_remove_service.exe</RemoveServiceExe>
+    <DefineConstants>SacdMsi=$(SacdMsi);WinFspMsi=$(WinFspMsi);RemoveServiceExe=$(RemoveServiceExe)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />

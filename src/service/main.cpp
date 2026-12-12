@@ -1,5 +1,6 @@
 #include "core/config.hpp"
 #include "service/nas_connection.hpp"
+#include "service/service_log.hpp"
 #include "vfs/tag_write_session.hpp"
 #include "vfs/winfsp_host.hpp"
 
@@ -66,11 +67,26 @@ std::string ReadUtf8File(const std::wstring& path) {
     return text;
 }
 
+void NoteStartup(const std::wstring& data_dir, bool error, std::string_view message) {
+    sacdmmvfs::ServiceLog log;
+    if (!log.Open(data_dir + L"\\logs\\sacd-mmvfs.log")) {
+        return;
+    }
+    if (error) {
+        log.Error(message);
+    } else {
+        log.Info(message);
+    }
+}
+
 NTSTATUS OnStart(FSP_SERVICE* service, ULONG argc, PWSTR* argv) {
+    std::wstring data_dir = sacdmmvfs::DefaultDataDirectory();
     try {
         const std::wstring path = ConfigArgument(argc, argv);
         sacdmmvfs::ServiceConfig config = sacdmmvfs::DeserializeConfig(ReadUtf8File(path));
         sacdmmvfs::ValidateConfig(config);
+        data_dir = config.data_dir;
+        NoteStartup(data_dir, false, "service start");
         auto app = std::make_unique<App>();
         const std::wstring nas_error = app->nas.ConnectFromSecret(config.iso_roots);
         if (!nas_error.empty()) {
@@ -81,6 +97,7 @@ NTSTATUS OnStart(FSP_SERVICE* service, ULONG argc, PWSTR* argv) {
         service->UserContext = app.release();
         return 0;
     } catch (const std::exception& error) {
+        NoteStartup(data_dir, true, error.what());
         std::fprintf(stderr, "sacd-mmvfs: %s\n", error.what());
         return static_cast<NTSTATUS>(sacdmmvfs::kNtUnsuccessful);
     }
@@ -104,6 +121,7 @@ int main() {
     // The WinFsp DLL lives in the WinFsp install directory, not on PATH.
     // Delay-load it, then FspLoad resolves that directory from the registry.
     if (FspLoad(nullptr) < 0) {
+        NoteStartup(sacdmmvfs::DefaultDataDirectory(), true, "WinFsp is not installed");
         std::fprintf(stderr, "sacd-mmvfs: WinFsp is not installed\n");
         return 1;
     }

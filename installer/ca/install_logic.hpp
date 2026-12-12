@@ -28,8 +28,8 @@ std::wstring ValidateCredentialChoice(
     std::wstring_view password,
     const std::vector<std::wstring>& roots);
 
-// True when the Windows token was accepted and every UNC root could be listed.
-using WindowsAccessProbe = std::function<bool(const std::wstring& user, const std::wstring& password, const std::vector<std::wstring>& unc_roots)>;
+// Empty when the Windows token was accepted and every UNC root could be listed.
+using WindowsAccessProbe = std::function<std::wstring(const std::wstring& user, const std::wstring& password, const std::vector<std::wstring>& unc_roots)>;
 
 std::wstring ValidateWindowsAccess(
     const std::wstring& user,

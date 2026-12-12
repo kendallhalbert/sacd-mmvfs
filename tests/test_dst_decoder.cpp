@@ -256,3 +256,64 @@ TEST_CASE("multi-sector DST frames reassemble through a per-instance decoder", "
     CHECK(audio == expected);
     CHECK(again == expected);
 }
+
+TEST_CASE("DST search honors the area audio start", "[dst]") {
+    constexpr std::uint32_t channels = 2;
+    constexpr std::uint32_t frame_bytes = 4704 * channels;
+    constexpr std::uint32_t start_lsn = 50;
+    std::vector<std::uint8_t> interleaved(frame_bytes);
+    for (std::size_t index = 0; index < interleaved.size(); ++index) {
+        interleaved[index] = static_cast<std::uint8_t>(index * 3u + 1u);
+    }
+    std::vector<std::uint8_t> unit(1 + frame_bytes);
+    unit[0] = 0x00;
+    std::memcpy(unit.data() + 1, interleaved.data(), interleaved.size());
+
+    const std::uint32_t lengths[5] = {2041, 2045, 2045, 2045, 1233};
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(start_lsn + 5) * 2048u);
+    image[2u * 2048u] = 0xFD;
+    std::memset(image.data() + 2u * 2048u + 1, 0xFF, 32);
+    std::size_t consumed = 0;
+    for (std::uint32_t sector = 0; sector < 5; ++sector) {
+        std::uint8_t* bytes = image.data() + static_cast<std::size_t>(start_lsn + sector) * 2048u;
+        const std::uint32_t length = lengths[sector];
+        if (sector == 0) {
+            bytes[0] = 0x25;
+            PutBe16(bytes + 1, static_cast<std::uint16_t>(0x9000u | length));
+            bytes[3] = 0;
+            bytes[4] = 0;
+            bytes[5] = 0;
+            bytes[6] = static_cast<std::uint8_t>(5u << 2);
+            std::memcpy(bytes + 7, unit.data() + consumed, length);
+        } else {
+            bytes[0] = 0x21;
+            PutBe16(bytes + 1, static_cast<std::uint16_t>(0x1000u | length));
+            std::memcpy(bytes + 3, unit.data() + consumed, length);
+        }
+        consumed += length;
+    }
+    REQUIRE(consumed == unit.size());
+
+    sacdmmvfs::Disc disc;
+    disc.sector_size = 2048;
+    sacdmmvfs::Area area;
+    area.frame_format = sacdmmvfs::FrameFormat::Dst;
+    area.channel_count = channels;
+    area.track_start_lsn = 10;
+    area.track_end_lsn = start_lsn + 4;
+    sacdmmvfs::Track track;
+    track.number = 1;
+    track.start_lsn = start_lsn;
+    track.length_lsn = 5;
+    track.frame_count = 1;
+    track.start_frame = 0;
+
+    auto iso = std::make_shared<sacdmmvfs::MemoryIso>(image);
+    auto bounded = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    CHECK(ReadAudio(*bounded) == ReferenceAudio(channels, 1, interleaved, 0x00));
+
+    area.track_start_lsn = 0;
+    auto unbounded = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    std::vector<std::uint8_t> probe(16);
+    CHECK_THROWS_AS(unbounded->Read(sacdmmvfs::kDsfFileHeaderBytes, probe), sacdmmvfs::ScarletBookError);
+}

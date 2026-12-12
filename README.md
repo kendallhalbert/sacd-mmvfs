@@ -2,7 +2,7 @@
 
 A 64-bit Windows service that mounts SACD ISO images as a virtual drive of Sony DSF files. MediaMonkey plays the tracks and saves tags. The ISO files stay read-only.
 
-Version 0.1.0. [Download sacd-mmvfs-setup.exe](https://github.com/kendallhalbert/sacd-mmvfs/releases/latest/download/sacd-mmvfs-setup.exe) for 64-bit Windows. The [0.1.0 release](https://github.com/kendallhalbert/sacd-mmvfs/releases/tag/v0.1.0) includes the WinFsp runtime.
+Version 1.0. [Download sacd-mmvfs-setup.exe](https://github.com/kendallhalbert/sacd-mmvfs/releases/latest/download/sacd-mmvfs-setup.exe) for 64-bit Windows. The [1.0 release](https://github.com/kendallhalbert/sacd-mmvfs/releases/tag/v1.0.0) includes the WinFsp runtime.
 
 ## What you get
 
