@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="1.0.0.0" UpgradeCode="8F3C2A1E-6B47-4D5A-9C18-2E7B4F0A6D31" Scope="perMachine" Compressed="yes">
+  <Package Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="1.0.1.0" UpgradeCode="8F3C2A1E-6B47-4D5A-9C18-2E7B4F0A6D31" Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of sacd-mmvfs is already installed." Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 

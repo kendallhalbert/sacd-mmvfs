@@ -317,3 +317,100 @@ TEST_CASE("DST search honors the area audio start", "[dst]") {
     std::vector<std::uint8_t> probe(16);
     CHECK_THROWS_AS(unbounded->Read(sacdmmvfs::kDsfFileHeaderBytes, probe), sacdmmvfs::ScarletBookError);
 }
+
+void WriteStereoDstFrame(std::vector<std::uint8_t>& image, std::uint32_t start_lsn, const std::vector<std::uint8_t>& unit) {
+    const std::uint32_t lengths[5] = {2041, 2045, 2045, 2045, 1233};
+    std::size_t consumed = 0;
+    for (std::uint32_t sector = 0; sector < 5; ++sector) {
+        std::uint8_t* bytes = image.data() + static_cast<std::size_t>(start_lsn + sector) * 2048u;
+        const std::uint32_t length = lengths[sector];
+        if (sector == 0) {
+            bytes[0] = 0x25;
+            PutBe16(bytes + 1, static_cast<std::uint16_t>(0x9000u | length));
+            bytes[3] = 0;
+            bytes[4] = 0;
+            bytes[5] = 0;
+            bytes[6] = static_cast<std::uint8_t>(5u << 2);
+            std::memcpy(bytes + 7, unit.data() + consumed, length);
+        } else {
+            bytes[0] = 0x21;
+            PutBe16(bytes + 1, static_cast<std::uint16_t>(0x1000u | length));
+            std::memcpy(bytes + 3, unit.data() + consumed, length);
+        }
+        consumed += length;
+    }
+    REQUIRE(consumed == unit.size());
+}
+
+void PoisonAudioSector(std::vector<std::uint8_t>& image, std::uint32_t lsn) {
+    image[static_cast<std::size_t>(lsn) * 2048u] = 0xFD;
+    std::memset(image.data() + static_cast<std::size_t>(lsn) * 2048u + 1, 0xFF, 32);
+}
+
+std::vector<std::uint8_t> StereoDstUnit() {
+    constexpr std::uint32_t frame_bytes = 4704 * 2;
+    std::vector<std::uint8_t> interleaved(frame_bytes);
+    for (std::size_t index = 0; index < interleaved.size(); ++index) {
+        interleaved[index] = static_cast<std::uint8_t>(index * 3u + 1u);
+    }
+    std::vector<std::uint8_t> unit(1 + frame_bytes);
+    unit[0] = 0x00;
+    std::memcpy(unit.data() + 1, interleaved.data(), interleaved.size());
+    return unit;
+}
+
+TEST_CASE("DST search includes a track that starts on the area audio sector", "[dst]") {
+    constexpr std::uint32_t channels = 2;
+    constexpr std::uint32_t start_lsn = 48;
+    const std::vector<std::uint8_t> unit = StereoDstUnit();
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(start_lsn + 5) * 2048u);
+    PoisonAudioSector(image, 8);
+    WriteStereoDstFrame(image, start_lsn, unit);
+
+    sacdmmvfs::Disc disc;
+    disc.sector_size = 2048;
+    sacdmmvfs::Area area;
+    area.frame_format = sacdmmvfs::FrameFormat::Dst;
+    area.channel_count = channels;
+    area.track_start_lsn = start_lsn;
+    area.track_end_lsn = start_lsn + 4;
+    sacdmmvfs::Track track;
+    track.number = 1;
+    track.start_lsn = start_lsn;
+    track.length_lsn = 5;
+    track.frame_count = 1;
+    track.start_frame = 0;
+
+    auto iso = std::make_shared<sacdmmvfs::MemoryIso>(std::move(image));
+    auto stream = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    const std::vector<std::uint8_t> interleaved(unit.begin() + 1, unit.end());
+    CHECK(ReadAudio(*stream) == ReferenceAudio(channels, 1, interleaved, 0x00));
+}
+
+TEST_CASE("DST search for a later track stays inside the audio area", "[dst]") {
+    constexpr std::uint32_t channels = 2;
+    constexpr std::uint32_t start_lsn = 200;
+    const std::vector<std::uint8_t> unit = StereoDstUnit();
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(start_lsn + 5) * 2048u);
+    PoisonAudioSector(image, 120);
+    WriteStereoDstFrame(image, start_lsn, unit);
+
+    sacdmmvfs::Disc disc;
+    disc.sector_size = 2048;
+    sacdmmvfs::Area area;
+    area.frame_format = sacdmmvfs::FrameFormat::Dst;
+    area.channel_count = channels;
+    area.track_start_lsn = 100;
+    area.track_end_lsn = start_lsn + 4;
+    sacdmmvfs::Track track;
+    track.number = 2;
+    track.start_lsn = start_lsn;
+    track.length_lsn = 5;
+    track.frame_count = 1;
+    track.start_frame = 0;
+
+    auto iso = std::make_shared<sacdmmvfs::MemoryIso>(std::move(image));
+    auto stream = sacdmmvfs::OpenTrackStream(iso, disc, area, track, {}, 0x00);
+    const std::vector<std::uint8_t> interleaved(unit.begin() + 1, unit.end());
+    CHECK(ReadAudio(*stream) == ReferenceAudio(channels, 1, interleaved, 0x00));
+}

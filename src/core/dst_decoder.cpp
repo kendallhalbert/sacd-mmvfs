@@ -88,7 +88,9 @@ public:
             end_lsn_ = area_.track_end_lsn;
         }
         begin_lsn_ = track_.start_lsn > kBackwardSectors ? track_.start_lsn - kBackwardSectors : 0;
-        if (area_.track_start_lsn != 0 && area_.track_start_lsn < track_.start_lsn && area_.track_start_lsn > begin_lsn_) {
+        // Track 1 starts on the area audio sector. Include that sector so the
+        // 48-sector lookback does not begin in the lead-in.
+        if (area_.track_start_lsn != 0 && area_.track_start_lsn <= track_.start_lsn && area_.track_start_lsn > begin_lsn_) {
             begin_lsn_ = area_.track_start_lsn;
         }
         if (area_.frame_format == FrameFormat::Dst) {
