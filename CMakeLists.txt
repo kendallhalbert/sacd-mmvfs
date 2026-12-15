@@ -73,6 +73,7 @@ add_library(sacd_core STATIC
   src/catalog/id3_synthesizer.cpp
   src/catalog/sidecar_store.cpp
   src/vfs/tag_write_session.cpp
+  src/vfs/io_failure_log.cpp
 )
 target_include_directories(sacd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(sacd_core
@@ -122,6 +123,7 @@ if(BUILD_TESTING)
     tests/test_tag_write_sm.cpp
     tests/test_mm_db_check.cpp
     tests/test_installer.cpp
+    tests/test_io_failure_log.cpp
     installer/ca/install_logic.cpp
     src/service/nas_connection.cpp
   )

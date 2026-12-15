@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="1.0.1.0" UpgradeCode="4B7E1C90-2A55-4E63-9D18-6F0C8A2B71D4">
+  <Bundle Name="sacd-mmvfs" Manufacturer="sacd-mmvfs" Version="1.0.2.0" UpgradeCode="4B7E1C90-2A55-4E63-9D18-6F0C8A2B71D4">
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication LicenseFile="license.rtf" Theme="rtfLicense" ThemeFile="Theme.xml" />
     </BootstrapperApplication>

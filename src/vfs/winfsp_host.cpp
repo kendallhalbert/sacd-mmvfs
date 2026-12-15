@@ -7,6 +7,7 @@
 #include "core/iso_file.hpp"
 #include "core/scarlet_book_parser.hpp"
 #include "service/service_log.hpp"
+#include "vfs/io_failure_log.hpp"
 #include "vfs/iso_watcher.hpp"
 #include "vfs/tag_write_session.hpp"
 
@@ -25,6 +26,7 @@ typedef NTSTATUS* PNTSTATUS;
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -77,6 +79,7 @@ struct OpenHandle {
     // WinFsp reads one file on several threads. The DSF block cache and the DST
     // decoder are stateful, so those reads must run one at a time.
     std::mutex io;
+    ReadFailureOnce read_failure;
     HANDLE artwork = INVALID_HANDLE_VALUE;
     PVOID dir_buffer = nullptr;
 
@@ -451,7 +454,7 @@ long HostState::CommitTag(OpenHandle& handle, FSP_FSCTL_FILE_INFO* info) {
     std::vector<std::uint8_t> id3;
     const long valid = session.Commit(id3);
     if (valid != kNtSuccess) {
-        log.Error("rejected virtual DSF tag write");
+        log.Error(FormatTagCommitFailure(handle.node->path, "rejected virtual DSF tag write"));
         return valid;
     }
     const bool apply_time = ShouldApplySidecarTimestamp(session, config.honor_mm_timestamp_reset);
@@ -480,7 +483,7 @@ long HostState::CommitTag(OpenHandle& handle, FSP_FSCTL_FILE_INFO* info) {
         apply_node(handle.node);
         apply_node(FindUnlocked(handle.node->path));
     } catch (const std::exception& error) {
-        log.Error(error.what());
+        log.Error(FormatTagCommitFailure(handle.node->path, error.what()));
         return kNtUnexpectedIoError;
     }
     session.AcceptCommit();
@@ -1033,8 +1036,11 @@ VOID HostCleanup(FSP_FILE_SYSTEM* filesystem, PVOID context, PWSTR, ULONG flags)
             StateOf(filesystem)->CommitTag(*handle, nullptr);
         }
     } catch (const std::exception& error) {
-        StateOf(filesystem)->log.Error(error.what());
+        const std::wstring path = handle->node ? handle->node->path : std::wstring();
+        StateOf(filesystem)->log.Error(FormatTagCommitFailure(path, error.what()));
     } catch (...) {
+        const std::wstring path = handle->node ? handle->node->path : std::wstring();
+        StateOf(filesystem)->log.Error(FormatTagCommitFailure(path, "unknown tag commit failure"));
     }
 }
 
@@ -1046,6 +1052,14 @@ NTSTATUS HostRead(FSP_FILE_SYSTEM* filesystem, PVOID context, PVOID buffer, UINT
     return Guard(filesystem, [&](HostState& state) {
         auto* handle = static_cast<OpenHandle*>(context);
         std::lock_guard<std::mutex> io(handle->io);
+        const auto log_read_failure = [&](std::string_view error) {
+            const std::wstring path = handle->node ? handle->node->path : std::wstring();
+            const std::string line = handle->read_failure.Record(path, offset, length, error);
+            if (!line.empty()) {
+                state.log.Error(line);
+            }
+        };
+        try {
         *transferred = 0;
         if (handle->node->kind == NodeKind::Directory) {
             return kNtFileIsADirectory;
@@ -1105,6 +1119,7 @@ NTSTATUS HostRead(FSP_FILE_SYSTEM* filesystem, PVOID context, PVOID buffer, UINT
                 const ULONG count = static_cast<std::uint64_t>(chunk) < audio_left ? chunk : static_cast<ULONG>(audio_left);
                 const std::size_t got = handle->stream->Read(position, std::span<std::uint8_t>(out + filled, count));
                 if (got != count) {
+                    log_read_failure("short read");
                     return kNtUnexpectedIoError;
                 }
                 filled += count;
@@ -1117,6 +1132,13 @@ NTSTATUS HostRead(FSP_FILE_SYSTEM* filesystem, PVOID context, PVOID buffer, UINT
         }
         *transferred = filled;
         return kNtSuccess;
+        } catch (const std::exception& error) {
+            log_read_failure(error.what());
+            return kNtUnexpectedIoError;
+        } catch (...) {
+            log_read_failure("unknown read failure");
+            return kNtUnexpectedIoError;
+        }
     });
 }
 
