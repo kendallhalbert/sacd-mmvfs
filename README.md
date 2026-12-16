@@ -25,7 +25,7 @@ Download [sacd-mmvfs-setup.exe](https://github.com/kendallhalbert/sacd-mmvfs/rel
 3. Choose the drive letter. The default is `S:`. A letter that is already in use is rejected.
 4. Finish. The service starts and the drive appears.
 
-The program files are in `C:\Program Files\sacd-mmvfs`. Library data is in `C:\ProgramData\sacd-mmvfs`: the configuration, the catalog, the tag sidecars, and the logs. Uninstall leaves that folder in place unless you check **Delete library data** on the remove page.
+The program files are in `C:\Program Files\sacd-mmvfs`. Library data is in `C:\ProgramData\sacd-mmvfs`: the configuration, the catalog, the tag sidecars, and the logs. Uninstall removes the service and the program files and leaves that folder in place.
 
 To point the drive at a different folder or letter after setup, edit `C:\ProgramData\sacd-mmvfs\config.json` and restart the `sacd-mmvfs` service. Leave `volume_serial` and `volume_creation_time` as the setup wrote them. Replacing either value makes MediaMonkey treat the library as a new drive.
 

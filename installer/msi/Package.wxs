@@ -191,7 +191,7 @@
       </Dialog>
 
       <Dialog Id="CacheDlg" Width="370" Height="270" Title="Library data">
-        <Control Id="Help" Type="Text" X="20" Y="15" Width="330" Height="48" Text="Folder for the catalog, saved tags, and cover images. Uninstall leaves this folder in place unless you check delete on the remove page." />
+        <Control Id="Help" Type="Text" X="20" Y="15" Width="330" Height="48" Text="Folder for the catalog, saved tags, and cover images. Uninstall leaves this folder in place." />
         <Control Id="Data" Type="Edit" X="20" Y="70" Width="330" Height="18" Property="DATA_DIR" />
         <Control Id="Back" Type="PushButton" X="166" Y="243" Width="56" Height="17" Text="Back">
           <Publish Event="NewDialog" Value="PolicyDlg" />
