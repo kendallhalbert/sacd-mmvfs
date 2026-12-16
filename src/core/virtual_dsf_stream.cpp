@@ -117,10 +117,14 @@ void VirtualDsfStream::EnsureGroup(std::uint64_t group) {
         const std::uint64_t need = std::min<std::uint64_t>(kDsfBlockBytes, valid - channel_base);
         std::vector<std::uint8_t> raw(static_cast<std::size_t>(need * channels_));
         const std::size_t got = audio_->ReadInterleaved(channel_base * channels_, raw);
-        if (got != raw.size()) {
+        if (got > raw.size() || got % channels_ != 0) {
             throw ScarletBookError("audio source ended before the DSF block");
         }
-        for (std::uint64_t index = 0; index < need; ++index) {
+        // The TOC frame count can run past the area's last sector. That tail
+        // stays the block pad; a short sector earlier in the track still throws.
+        const std::uint64_t samples = got / channels_;
+        const std::uint64_t count = samples < need ? samples : need;
+        for (std::uint64_t index = 0; index < count; ++index) {
             for (std::uint32_t channel = 0; channel < channels_; ++channel) {
                 const std::size_t source = static_cast<std::size_t>(index * channels_ + channel);
                 const std::size_t destination = static_cast<std::size_t>(static_cast<std::uint64_t>(channel) * kDsfBlockBytes + index);

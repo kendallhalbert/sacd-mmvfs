@@ -84,7 +84,9 @@ public:
         }
         const std::uint32_t limit = track_.start_lsn + track_.length_lsn;
         end_lsn_ = limit + 8;
-        if (area_.track_end_lsn >= track_.start_lsn && area_.track_end_lsn > limit && area_.track_end_lsn < end_lsn_) {
+        // Keep the eight-sector lookahead when it stays inside the area. A track
+        // that ends on the area audio sector must not parse the sector after it.
+        if (area_.track_end_lsn != 0 && area_.track_end_lsn >= track_.start_lsn && area_.track_end_lsn < end_lsn_) {
             end_lsn_ = area_.track_end_lsn;
         }
         begin_lsn_ = track_.start_lsn > kBackwardSectors ? track_.start_lsn - kBackwardSectors : 0;
@@ -387,16 +389,28 @@ private:
             if (sector_index > 0xFFFFFFFFull || origin_lsn_ > 0xFFFFFFFFu - static_cast<std::uint32_t>(sector_index)) {
                 throw ScarletBookError("uncompressed sector index overflow");
             }
+            const std::uint32_t lsn = origin_lsn_ + static_cast<std::uint32_t>(sector_index);
+            if (area_.track_end_lsn != 0 && lsn > area_.track_end_lsn) {
+                return filled;
+            }
             ParsedSector sector;
-            if (!ReadParsed(origin_lsn_ + static_cast<std::uint32_t>(sector_index), sector)) {
+            if (!ReadParsed(lsn, sector)) {
                 throw ScarletBookError("uncompressed audio sector is outside the ISO");
             }
             std::vector<std::uint8_t> audio;
             AppendAudio(audio, sector);
-            if (audio.size() != audio_per_sector_ || skip > audio.size()) {
+            const bool area_tail = area_.track_end_lsn != 0 && lsn == area_.track_end_lsn;
+            if (area_tail && audio.size() < audio_per_sector_) {
+                if (skip >= audio.size()) {
+                    return filled;
+                }
+            } else if (audio.size() != audio_per_sector_ || skip > audio.size()) {
                 throw ScarletBookError("uncompressed sector audio size is not constant");
             }
             const std::size_t take = std::min(destination.size() - filled, audio.size() - static_cast<std::size_t>(skip));
+            if (take == 0) {
+                return filled;
+            }
             std::memcpy(destination.data() + filled, audio.data() + static_cast<std::size_t>(skip), take);
             filled += take;
             position += take;
@@ -487,6 +501,9 @@ private:
     }
 
     bool FirstAudioStartsFrame(std::uint32_t lsn) const {
+        if (lsn > end_lsn_) {
+            return false;
+        }
         ParsedSector sector;
         if (!ReadParsed(lsn, sector)) {
             return false;
